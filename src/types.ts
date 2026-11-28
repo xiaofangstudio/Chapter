@@ -382,6 +382,7 @@ export interface TransferSnapshot {
   comparison: TransferComparison | null;
   progress: TransferProgress;
   canConfirm: boolean;
+  full: boolean;
   error: string | null;
 }
 
@@ -498,7 +499,20 @@ export type UiLanguage =
   | "cat"
   | "luxun"
   | "wenyan"
-  | "upside";
+  | "upside"
+  | "grc"
+  | "cune"
+  | "runes"
+  | "ogham"
+  | "coptic"
+  | "gothic"
+  | "deseret"
+  | "shavian"
+  | "tifinagh"
+  | "cherokee"
+  | "nushu"
+  | "hiero"
+  | "braille";
 
 export interface LanguageOption {
   key: UiLanguage;
@@ -569,10 +583,23 @@ export const LANGUAGES: LanguageOption[] = [
   { key: "ug", label: "ئۇيغۇرچە", english: "Uyghur", country: "China (Xinjiang)", countryZh: "中国（新疆）", codes: ["UG", "Uighur", "维吾尔语", "维吾尔文", "新疆"], dir: "rtl" },
   { key: "mn", label: "ᠮᠣᠩᠭᠣᠯ ᠬᠡᠯᠡ", english: "Mongolian", country: "China (Inner Mongolia) / Mongolia", countryZh: "中国（内蒙古）/ 蒙古国", codes: ["MN", "Mongol", "蒙古语", "蒙古文", "内蒙古"], dir: "ltr" },
   { key: "za", label: "Vahcuengh", english: "Zhuang", country: "China (Guangxi)", countryZh: "中国（广西）", codes: ["ZA", "ZHUANG", "壮语", "壮文", "广西"], dir: "ltr" },
-  { key: "cat", label: "萌猫语", english: "Cat Speak", country: "Cat Island", countryZh: "猫岛", codes: ["CAT", "MEOW", "LOLCAT", "萌猫", "猫语", "小猫"], dir: "ltr" },
+  { key: "cat", label: "萌喵语", english: "Cat Speak", country: "Cat Island", countryZh: "猫岛", codes: ["CAT", "MEOW", "LOLCAT", "萌喵", "萌猫", "猫语", "小猫"], dir: "ltr" },
   { key: "luxun", label: "鲁迅语", english: "Lu Xun", country: "China (Shaoxing)", countryZh: "中国（绍兴）", codes: ["LUXUN", "鲁迅", "绍兴", "周树人"], dir: "ltr" },
   { key: "wenyan", label: "文言文", english: "Classical Chinese", country: "China", countryZh: "中国", codes: ["WENYAN", "文言", "古文", "古汉语"], dir: "ltr" },
   { key: "upside", label: "Upsidedown", english: "Upside Down", country: "Inverted Realm", countryZh: "倒悬国", codes: ["UPSIDE", "UPSIDEDOWN", "倒置", "倒过来", "倒字"], dir: "ltr" },
+  { key: "grc", label: "Ἀρχαῖα Ἑλληνικά", english: "Ancient Greek", country: "Greece (Ancient)", countryZh: "古希腊", codes: ["GRC", "ANCIENT GREEK", "古希腊语", "古希腊文", "多调希腊语"], dir: "ltr" },
+  { key: "cune", label: "𒀀𒈾𒆪𒌝", english: "Cuneiform", country: "Sumer / Akkad", countryZh: "苏美尔 / 阿卡德", codes: ["CUNE", "CUNEIFORM", "楔形文字", "楔文", "苏美尔"], dir: "ltr" },
+  { key: "runes", label: "ᚱᚢᚾᛟᚱ", english: "Runic", country: "Nordic Bronze Age", countryZh: "北欧青铜时代", codes: ["RUNES", "RUNIC", "卢恩", "卢恩字母", "北欧古文"], dir: "ltr" },
+  { key: "ogham", label: "ᚑᚌᚐᚋ", english: "Ogham", country: "Ireland (Early Medieval)", countryZh: "爱尔兰（中世纪早期）", codes: ["OGHAM", "欧甘", "欧甘文", "爱尔兰古文"], dir: "ltr" },
+  { key: "coptic", label: "Ⲕⲟⲡⲧⲓⲕⲟⲛ", english: "Coptic", country: "Egypt (Late Antiquity)", countryZh: "埃及（古典晚期）", codes: ["COPTIC", "科普特", "科普特文", "埃及基督教文"], dir: "ltr" },
+  { key: "gothic", label: "𐌲𐌿𐍄𐌹𐍃𐌺", english: "Gothic", country: "Gothic Kingdoms", countryZh: "哥特诸王国", codes: ["GOTHIC", "哥特", "哥特文", "哥特字母"], dir: "ltr" },
+  { key: "deseret", label: "𐐔𐐯𐑅𐐨𐑉𐐯𐐻", english: "Deseret", country: "Utah (19th century)", countryZh: "犹他（十九世纪）", codes: ["DESERET", "德撒律", "德撒律字母", "摩门字母"], dir: "ltr" },
+  { key: "shavian", label: "𐑖𐑱𐑝𐑾𐑯", english: "Shavian", country: "England (Shaw)", countryZh: "英格兰（萧伯纳）", codes: ["SHAVIAN", "萧伯纳字母", "萧氏字母", "英文速记字母"], dir: "ltr" },
+  { key: "tifinagh", label: "ⵜⵉⴼⵉⵏⴰⵖ", english: "Tifinagh", country: "North Africa (Amazigh)", countryZh: "北非（阿马齐格）", codes: ["TIFINAGH", "提非纳", "提非纳文", "柏柏尔文"], dir: "ltr" },
+  { key: "cherokee", label: "ᏣᎳᎩ", english: "Cherokee", country: "United States (Cherokee Nation)", countryZh: "美国（切罗基族）", codes: ["CHEROKEE", "切罗基", "切罗基文", "却洛奇"], dir: "ltr" },
+  { key: "nushu", label: "𛅰𛅱𛅲", english: "Nüshu", country: "China (Hunan, Jiangyong)", countryZh: "中国（湖南江永）", codes: ["NUSHU", "女书", "女字", "江永女书"], dir: "ltr" },
+  { key: "hiero", label: "𓀀𓀁𓀂", english: "Egyptian Hieroglyphs", country: "Egypt (Ancient)", countryZh: "古埃及", codes: ["HIERO", "HIEROGLYPH", "圣书体", "象形文字", "埃及象形文"], dir: "ltr" },
+  { key: "braille", label: "⠃⠗⠁⠊⠇⠇⠑", english: "Braille", country: "France (Blind Script)", countryZh: "法国（盲文）", codes: ["BRAILLE", "盲文", "点字", "凸字"], dir: "ltr" },
 ];
 
 const HANT_COUNTRY: Record<string, string> = {

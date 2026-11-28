@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TransferSnapshot } from "../types";
 import { api, errText } from "../lib/api";
+import { collectAppData, applyAppData, clearAppData } from "../lib/appdata";
 import { Icon } from "./Icon";
 
 function fmtBytes(n: number): string {
@@ -30,23 +31,6 @@ function splitPair(url: string): { apiBase: string; display: string } | null {
   }
 }
 
-function bytesToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(text: string): Uint8Array {
-  const binary = atob(text);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
 function phaseLabel(phase: string): string {
   return (
     {
@@ -70,13 +54,12 @@ export function PhonePairPage({
   url: string;
   bookPath?: string | null;
   onClose: () => void;
-  onImported: (path: string) => void;
+  onImported: (path: string, full?: boolean) => void;
 }) {
   const pair = useMemo(() => splitPair(url), [url]);
   const [snap, setSnap] = useState<TransferSnapshot | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [percent, setPercent] = useState(0);
   const [imported, setImported] = useState<string | null>(null);
   const [uploaded, setUploaded] = useState(false);
   const pairedOnce = useRef(false);
@@ -89,34 +72,23 @@ export function PhonePairPage({
     let alive = true;
     const run = async () => {
       try {
-        const stateRes = await fetch(`${pair.apiBase}/state`, { cache: "no-store" });
-        if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
-        const state = (await stateRes.json()) as TransferSnapshot;
+        const state = await api.syncHttpState(`${pair.apiBase}/state`);
         if (!alive) return;
         setSnap(state);
         setError("");
         if (!state.device && !pairedOnce.current) {
           pairedOnce.current = true;
           let manifest: unknown = null;
-          if (bookPath) {
+          if (!state.full && bookPath) {
             manifest = await api.syncManifest(bookPath).catch(() => null);
           }
-          const res = await fetch(`${pair.apiBase}/pair`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              name: "Chapter 手机",
-              platform: "android",
-              model: "Android",
-              appVersion: "chapter-app/1.9.10",
-              manifest,
-            }),
+          const next = await api.syncHttpPair(`${pair.apiBase}/pair`, {
+            name: "Chapter 手机",
+            platform: "android",
+            model: "Android",
+            appVersion: "chapter-app/1.9.10",
+            manifest,
           });
-          if (!res.ok) {
-            const body = (await res.json().catch(() => ({}))) as { error?: string };
-            throw new Error(body.error || "绑定失败");
-          }
-          const next = (await res.json()) as TransferSnapshot;
           if (alive) setSnap(next);
         }
       } catch (e) {
@@ -147,36 +119,21 @@ export function PhonePairPage({
     setBusy(true);
     setError("");
     try {
-      const res = await fetch(`${pair.apiBase}/download`);
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error || `下载失败：HTTP ${res.status}`);
-      }
-      const total = Number(res.headers.get("Content-Length") || 0);
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("这个 WebView 不支持流式下载");
-      const chunks: Uint8Array[] = [];
-      let got = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        chunks.push(value);
-        got += value.length;
-        setPercent(total ? Math.min(100, (got / total) * 100) : 0);
-      }
-      const merged = new Uint8Array(got);
-      let at = 0;
-      for (const chunk of chunks) {
-        merged.set(chunk, at);
-        at += chunk.length;
-      }
-      const path = await api.importChapterpack(bytesToBase64(merged.buffer));
-      setImported(path);
-      setPercent(100);
-      onImported(path);
+      const result = await api.syncHttpImport(`${pair.apiBase}/download`);
+      const parsed = JSON.parse(result) as { path: string; full?: boolean; appData?: string | null };
+      if (parsed.appData) applyAppData(parsed.appData, !!parsed.full);
+      else if (parsed.full) clearAppData();
+      await api
+        .syncHttpReceived(`${pair.apiBase}/received`, true, null)
+        .catch(() => undefined);
+      setImported(parsed.path);
+      onImported(parsed.path, !!parsed.full);
     } catch (e) {
-      setError(errText(e));
+      const message = errText(e);
+      await api
+        .syncHttpReceived(`${pair.apiBase}/received`, false, message)
+        .catch(() => undefined);
+      setError(message);
     } finally {
       setBusy(false);
     }
@@ -184,28 +141,16 @@ export function PhonePairPage({
 
   const send = async () => {
     if (!pair || busy || !snap) return;
-    if (!bookPath) {
+    if (!snap.full && !bookPath) {
       setError("先在 Chapter 里打开要传的那本书，再扫码配对。");
       return;
     }
     setBusy(true);
     setError("");
-    setPercent(8);
     try {
-      const data = await api.exportChapterpack(bookPath);
-      setPercent(34);
-      const bytes = base64ToBytes(data);
-      const res = await fetch(`${pair.apiBase}/upload`, {
-        method: "POST",
-        headers: { "Content-Type": "application/zip" },
-        body: bytes.buffer as ArrayBuffer,
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error || `上传失败：HTTP ${res.status}`);
-      }
+      const data = snap.full ? await api.exportFullPackage(collectAppData()) : await api.exportChapterpack(bookPath!);
+      await api.syncHttpUpload(`${pair.apiBase}/upload`, data);
       setUploaded(true);
-      setPercent(100);
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -220,7 +165,6 @@ export function PhonePairPage({
           <div>
             <span className="transfer-eyebrow">CHAPTER / LOCAL TRANSFER</span>
             <h3>{imported ? "已经收进手机" : uploaded ? "已经传给电脑" : snap ? phaseLabel(snap.phase) : "正在连接电脑"}</h3>
-            <p>这次是在 Chapter 里接收，不再跳到系统浏览器。</p>
           </div>
           <button className="icon-btn" onClick={onClose} title="关闭">
             <Icon name="close" size={16} />
@@ -235,9 +179,21 @@ export function PhonePairPage({
               <div className="phone-pair-route">
                 <span>本次方向</span>
                 <b>{directionText}</b>
-                <em>{snap?.book?.title || "等待电脑选书"}</em>
+                <em>{snap?.full ? "整台设备 · 全部书稿，不选书" : snap?.book?.title || "等待电脑选书"}</em>
               </div>
 
+              {snap?.full ? (
+                <div className="phone-pair-grid">
+                  <div>
+                    <span>传输方式</span>
+                    <b>整台镜像 · 全量替换</b>
+                  </div>
+                  <div>
+                    <span>接收端</span>
+                    <b>先清空，再完整复制</b>
+                  </div>
+                </div>
+              ) : (
               <div className="phone-pair-grid">
                 <div>
                   <span>比较结果</span>
@@ -258,24 +214,23 @@ export function PhonePairPage({
                   </b>
                 </div>
               </div>
+              )}
 
               {(snap?.phase === "preparing" || snap?.phase === "transferring" || busy) && (
-                <div className="phone-pair-progress">
-                  <span style={{ width: `${percent}%` }} />
+                <div className="phone-pair-progress is-indeterminate">
+                  <span />
                 </div>
               )}
 
               {error && <p className="phone-pair-error">{error}</p>}
 
               {snap?.phase === "ready" && (
-                <p className="phone-pair-note">
-                  电脑端已绑定。等电脑点“确认传输”后，这里会出现接收按钮；如果两边一样，电脑也会按全量重传，不会直接跳过。
-                </p>
+                <p className="phone-pair-note">等电脑确认传输。</p>
               )}
 
               {snap?.phase === "transferring" && snap.direction === "pc_to_phone" && !imported && (
                 <button className="btn btn-primary phone-pair-action" disabled={busy} onClick={() => void receive()}>
-                  {busy ? `正在接收 ${Math.round(percent)}%` : "接收电脑书稿"}
+                  {busy ? "正在接收…" : "接收电脑书稿"}
                 </button>
               )}
 
@@ -288,10 +243,7 @@ export function PhonePairPage({
                   >
                     {busy ? "正在打包并上传…" : "把手机书稿传给电脑"}
                   </button>
-                  <p className="phone-pair-note">
-                    手机这边会在应用内把当前书打成完整 .chapterpack 直接上传，不需要先导出到文件管理器。
-                    {count === 0 ? "两边完全一致也会全量重传一遍。" : ""}
-                  </p>
+                  <p className="phone-pair-note">{snap.full ? "把整台书库与全站数据打包上传；电脑会先清空再完整接收。" : "把当前这本书打包上传。"}</p>
                 </>
               )}
 
@@ -307,7 +259,9 @@ export function PhonePairPage({
 
               {imported && (
                 <p className="phone-pair-note ok">
-                  书稿已经写进手机书库。可以关闭这里，回书架打开《{snap?.book?.title || "这本书"}》。
+                  {snap?.full
+                    ? "整台书库已经替换成电脑那边的版本。回书架就能看到全部书稿。"
+                    : `书稿已经写进手机书库。可以关闭这里，回书架打开《${snap?.book?.title || "这本书"}》。`}
                 </p>
               )}
 

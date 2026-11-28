@@ -39,7 +39,7 @@ export function defaultProofread(): ProofreadConfig {
       rules: {
         halfWidth: true,
         quotes: true,
-        ellipsis: true,
+        ellipsis: false,
         duplicates: true,
       },
     },
@@ -74,8 +74,8 @@ export function normalizeProofread(raw: unknown): ProofreadConfig {
       rules: {
         halfWidth: punctuation?.rules?.halfWidth !== false,
         quotes: punctuation?.rules?.quotes !== false,
-        ellipsis: punctuation?.rules?.ellipsis !== false,
-        duplicates: punctuation?.rules?.duplicates !== false,
+        ellipsis: false,
+        duplicates: false,
       },
     },
     ignored: Array.isArray(value.ignored)
@@ -241,29 +241,13 @@ export function scanProofread(text: string, config: ProofreadConfig, opts: ScanO
     };
 
     if (rules.rules.ellipsis) {
-      const re = /\.{3,}|。{3,}/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(text))) {
-        const s = m.index;
-        const e = s + m[0].length;
-        if (/[\u4e00-\u9fff]/.test(text.slice(Math.max(0, s - 1), s)) || /[\u4e00-\u9fff]/.test(text.slice(e, e + 1))) {
-          add(s, e, m[0], ["……"], "中文省略号应写成 ……", "ellipsis");
-        }
-      }
+      // 连续省略号同样是强烈情绪，不提示用户压成一个“……”；
+      // 保留开关只为旧配置兼容，扫描器不再产出这一条。
     }
 
     if (rules.rules.duplicates) {
-      const re = /([，。！？；：,.?!;:])\1+/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(text))) {
-        const s = m.index;
-        const e = s + m[0].length;
-        const ch = m[1];
-        const full = ",.?!;:".includes(ch)
-          ? ({ ",": "，", ".": "。", "?": "？", "!": "！", ";": "；", ":": "：" } as Record<string, string>)[ch]
-          : ch;
-        add(s, e, m[0], [full ?? ch], "连续重复标点，建议合并", "duplicates");
-      }
+      // 连续重复标点是强烈情绪的写法，不再提示合并。保留开关只为旧配置兼容，
+      // 扫描器本身已彻底跳过这一条。
     }
 
     if (rules.rules.halfWidth) {

@@ -10,6 +10,7 @@ export type IconName =
   | "export"
   | "clock"
   | "sun"
+  | "cloud"
   | "moon"
   | "settings"
   | "book"
@@ -85,6 +86,11 @@ const paths: Record<IconName, ReactNode> = {
     </>
   ),
   moon: <path d="M20.5 13.2A8.7 8.7 0 1 1 10.8 3.5a6.9 6.9 0 0 0 9.7 9.7z" />,
+  cloud: (
+    <>
+      <path d="M7.2 18.2h9.6a3.7 3.7 0 0 0 .2-7.4 5.4 5.4 0 0 0-10.3-1.8 4.6 4.6 0 0 0 .5 9.2z" />
+    </>
+  ),
   settings: (
     <>
       <path d="M4 7h10M18 7h2M4 12h3M11 12h9M4 17h8M16 17h4" />

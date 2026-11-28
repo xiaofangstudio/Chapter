@@ -45,3 +45,5 @@ ui.xml
 /tmp*.png
 /workbench_*.png
 /mobile_*.png
+/final_*.png
+/tmp_*

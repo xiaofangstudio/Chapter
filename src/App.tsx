@@ -64,11 +64,15 @@ import { countWords, dateKey } from "./lib/text";
 import { normalizeProofread } from "./lib/proofread";
 import { formatChapterTitle, normalizeNumbering } from "./lib/numbering";
 import { ensureUiPack, setUiLanguage, t, tf } from "./lib/i18n";
+import { isStyledLanguage } from "./lib/i18n-style";
+import { isScriptLanguage } from "./lib/i18n-script";
 import { useProximityGlow } from "./lib/glow";
 import { readVoiceMarks } from "./lib/voice";
 import { readLocalProfile, writeLocalProfile, type LocalProfile } from "./lib/profile";
+import { autoWeather, cachedWeather, needRefresh } from "./lib/weather";
 import { Splash } from "./components/Splash";
 import { AmbientBackdrop, type AmbienceScene } from "./components/AmbientBackdrop";
+import { GlobalContextMenu } from "./components/GlobalContextMenu";
 import { Welcome } from "./components/Welcome";
 import { WorkspaceHome } from "./components/WorkspaceHome";
 import { TopBar } from "./components/TopBar";
@@ -101,7 +105,7 @@ import { TransferDialog } from "./components/TransferDialog";
 import { PhonePairPage } from "./components/PhonePairPage";
 import { QrScanner } from "./components/QrScanner";
 import { MobileSelectBridge } from "./components/MobileSelectBridge";
-import { applyAppData } from "./lib/appdata";
+import { applyAppData, clearAppData } from "./lib/appdata";
 
 function isPhoneDevice() {
   if (typeof window === "undefined" || typeof navigator === "undefined") return false;
@@ -384,6 +388,35 @@ export default function App() {
     readLS("chapter.theme", "system") as ThemeMode,
   );
   const [profile, setProfile] = useState<LocalProfile>(readLocalProfile);
+
+  // 天气和温度不再由设置页手填：启动先用半小时内的缓存，随后后台自动刷新。
+  // 失败时保留上一次缓存，不把问候语变成空白。
+  useEffect(() => {
+    let alive = true;
+    const apply = (value: { weather: string; temperature: string }) => {
+      setProfile((prev) => {
+        if (prev.weather === value.weather && prev.temperature === value.temperature) return prev;
+        const next = { ...prev, weather: value.weather, temperature: value.temperature };
+        writeLocalProfile(next);
+        return next;
+      });
+    };
+    const cached = cachedWeather();
+    if (cached) apply(cached);
+    const refresh = () => {
+      if (!needRefresh(cachedWeather())) return;
+      void autoWeather().then((value) => {
+        if (alive && value) apply(value);
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 30 * 60 * 1000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   const [accent, setAccent] = useState<AccentTheme>(
     readLS("chapter.accent", "amber") as AccentTheme,
   );
@@ -833,8 +866,15 @@ export default function App() {
 
   useEffect(() => {
     const meta = LANGUAGES.find((l) => l.key === language) ?? LANGUAGES[0];
-    document.documentElement.lang =
-      language === "zh" ? "zh-CN" : language === "zhTW" ? "zh-Hant" : language;
+    document.documentElement.lang = isScriptLanguage(language) || language === "upside"
+      ? "en-US"
+      : isStyledLanguage(language)
+        ? "zh-CN"
+        : language === "zh"
+          ? "zh-CN"
+          : language === "zhTW"
+            ? "zh-Hant"
+            : language;
     document.documentElement.dir = meta.dir;
     try {
       localStorage.setItem("chapter.lang", language);
@@ -1964,10 +2004,12 @@ export default function App() {
       pushUndo(t("移动本卷"), p.outline, activeRef.current);
       applyOutline((o) => {
         const from = o.volumes.findIndex((v) => v.id === fromId);
+        // 以拖动目标原来的槽位为准：向下拖时目标前移一位，仍然落到目标之后，
+        // 这才是鼠标看到的“吸附落位”。
         const to = o.volumes.findIndex((v) => v.id === toId);
         if (from < 0 || to < 0) return o;
         const [v] = o.volumes.splice(from, 1);
-        o.volumes.splice(to, 0, v);
+        o.volumes.splice(Math.min(to, o.volumes.length), 0, v);
         return o;
       });
     },
@@ -2828,6 +2870,7 @@ export default function App() {
   return (
     <div className="app">
       <AmbientBackdrop scene={scene} />
+      <GlobalContextMenu />
       <MobileSelectBridge />
       <input
         ref={packageInputRef}
@@ -2895,6 +2938,9 @@ export default function App() {
             onRenameChapter={renameChapter}
             onDeleteChapter={deleteChapter}
             onMoveChapter={moveChapter}
+            onRenameVolume={renameVolume}
+            onDeleteVolume={deleteVolume}
+            onMoveVolume={moveVolume}
           />
           </Suspense>
         ) : (
@@ -3055,6 +3101,7 @@ export default function App() {
                   onDeleteChapter={deleteChapter}
                   onRenameVolume={renameVolume}
                   onDeleteVolume={deleteVolume}
+                  onMoveVolume={moveVolume}
                   onAddScene={(chId) => setSceneEdit({ chapterId: chId, sceneId: null })}
                   onEditScene={(chId, sceneId) => setSceneEdit({ chapterId: chId, sceneId })}
                   onMoveScene={(chId, sceneId, toChapterId, beforeId) =>
@@ -3509,9 +3556,17 @@ export default function App() {
           url={phonePairUrl}
           bookPath={project?.path ?? null}
           onClose={() => setPhonePairUrl(null)}
-          onImported={(path) => {
+          onImported={(path, full) => {
             setPhonePairUrl(null);
             void refreshBooks();
+            if (full) {
+              setProject(null);
+              setActiveId(null);
+              setView("write");
+              setIntro(true);
+              toast("整台书库已经替换");
+              return;
+            }
             if (path) void openProject(path, { skipSave: true });
           }}
         />
@@ -3536,11 +3591,20 @@ export default function App() {
           outline={project?.outline ?? null}
           onClose={() => setTransferOpen(false)}
           onScan={() => setScanOpen(true)}
-          onApplied={(path, appData) => {
+          onApplied={(path, appData, full) => {
             setTransferOpen(false);
-            if (appData) applyAppData(appData);
-            void openProject(path, { skipSave: true });
+            if (appData) applyAppData(appData, !!full);
+            else if (full) clearAppData();
             void refreshBooks();
+            if (full) {
+              setProject(null);
+              setActiveId(null);
+              setView("write");
+              setIntro(true);
+              toast("整台书库已经替换");
+              return;
+            }
+            void openProject(path, { skipSave: true });
           }}
         />
       )}

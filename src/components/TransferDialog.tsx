@@ -12,7 +12,7 @@ interface Props {
   outline?: Outline | null;
   onClose: () => void;
   onScan: () => void;
-  onApplied: (path: string, appData?: string | null) => void;
+  onApplied: (path: string, appData?: string | null, full?: boolean) => void;
   /** modal：电脑端旧弹窗 / 手机全屏页；pane：电脑工作台里的独立页。 */
   mode?: "modal" | "pane";
 }
@@ -71,7 +71,8 @@ function phaseTitle(snap: TransferSnapshot): string {
   if (snap.phase === "ready") return t("手机已绑定");
   if (snap.phase === "preparing") return t("正在准备要传的内容");
   if (snap.phase === "transferring") return t("正在传输");
-  if (snap.phase === "applying") return t("电脑正在写入书稿");
+  if (snap.phase === "applying")
+    return snap.direction === "pc_to_phone" ? t("手机正在写入书库") : t("电脑正在写入书稿");
   if (snap.phase === "done") return t("传输完成");
   if (snap.phase === "cancelled") return t("已取消");
   return t("互传出错");
@@ -82,7 +83,8 @@ function phonePhaseTitle(snap: TransferSnapshot): string {
   if (snap.phase === "ready") return t("电脑已连接");
   if (snap.phase === "preparing") return t("正在准备要传的内容");
   if (snap.phase === "transferring") return t("正在传输");
-  if (snap.phase === "applying") return t("电脑正在接收书稿");
+  if (snap.phase === "applying")
+    return snap.direction === "pc_to_phone" ? t("正在写入手机书库") : t("电脑正在接收书稿");
   if (snap.phase === "done") return t("已经发到电脑");
   if (snap.phase === "cancelled") return t("已取消");
   return t("互传出错");
@@ -100,6 +102,7 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
   const [snap, setSnap] = useState<TransferSnapshot | null>(null);
   const [qr, setQr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [full, setFull] = useState(false);
   const [localError, setLocalError] = useState("");
   const [showAll, setShowAll] = useState(false);
   const alive = useRef(true);
@@ -117,10 +120,10 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
     let unlistenApplied: (() => void) | undefined;
     (async () => {
       try {
-        let first = await api.transferStart(bookPath, collectAppData());
+        let first = await api.transferStart(bookPath, collectAppData(), full);
         if (!alive.current) return;
         // 手机上默认是手机 → 电脑；电脑端打开时保持电脑 → 手机。
-        if (isPhone && first.direction === "pc_to_phone") {
+        if (isPhone && first.direction === "pc_to_phone" && !first.full) {
           try {
             /* direction request */
             first = await api.transferDirection("phone_to_pc");
@@ -133,11 +136,11 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
         unlisten = await listen<TransferSnapshot>("transfer-update", (event) => {
           if (alive.current) setSnap(event.payload);
         });
-        unlistenApplied = await listen<{ path: string; appData?: string | null }>("transfer-applied", (event) => {
+        unlistenApplied = await listen<{ path: string; appData?: string | null; full?: boolean }>("transfer-applied", (event) => {
           if (!alive.current) return;
           const path = event.payload?.path;
           if (path) {
-            callbacks.current.onApplied(path, event.payload?.appData ?? null);
+            callbacks.current.onApplied(path, event.payload?.appData ?? null, !!event.payload?.full);
             callbacks.current.onClose();
           }
         });
@@ -151,7 +154,7 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
       unlistenApplied?.();
       void api.transferClose().catch(() => undefined);
     };
-  }, [bookPath]);
+  }, [bookPath, full]);
 
   useEffect(() => {
     if (!snap) return;
@@ -315,7 +318,7 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
               {[
                 ["1", isPhone ? "电脑扫码" : "手机扫码"],
                 ["2", isPhone ? "电脑连接" : "电脑确认"],
-                ["3", "只传变化"],
+                ["3", full ? "整台替换" : "只传变化"],
                 ["4", "真实进度"],
               ].map(([n, label], i) => {
                 const active =
@@ -336,16 +339,47 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
               })}
             </div>
 
+            <div className={`transfer-full-switch${full ? " on" : ""}`}>
+              <div>
+                <b>全量传输</b>
+                <span>打开后不选书：接收端先清空，再把发送端的全部书稿和全站数据完整复制过去。</span>
+              </div>
+              <button
+                type="button"
+                className="transfer-full-toggle"
+                aria-pressed={full}
+                disabled={locked || busy}
+                onClick={() => {
+                  setFull((v) => !v);
+                  setLocalError("");
+                }}
+              >
+                <i />
+              </button>
+            </div>
+
             {snap.phase === "done" ? (
               <div className="transfer-done">
                 <div className="transfer-done-mark">
                   <Icon name="check" size={30} />
                 </div>
-                <h4>{snap.direction === "pc_to_phone" ? "电脑已经发完" : "手机书稿已经写进电脑"}</h4>
+                <h4>
+                  {snap.full
+                    ? snap.direction === "pc_to_phone"
+                      ? "整台书库已经写进手机"
+                      : "电脑已整台替换成手机的书库"
+                    : snap.direction === "pc_to_phone"
+                      ? "手机已经接收完成"
+                      : "手机书稿已经写进电脑"}
+                </h4>
                 <p>
-                  {snap.direction === "pc_to_phone"
-                    ? "手机页面会收到 .chapterpack；下载后回到 Chapter 书架，点“导入同步包”读入即可。"
-                    : "电脑已经按同步包更新了这本书，界面偏好没有被覆盖。"}
+                  {snap.full
+                    ? snap.direction === "pc_to_phone"
+                      ? "手机已经清空旧书库并完整复制了这份镜像，回手机书架就能看到。"
+                      : "旧书库已清空；全部书稿和全站数据都来自手机。"
+                    : snap.direction === "pc_to_phone"
+                      ? "手机已经写完，可以回手机书架打开。"
+                      : "电脑已经按同步包更新了这本书。"}
                 </p>
                 <div className="transfer-done-stats">
                   <span>{snap.progress.filesTotal || chosen?.count || 0} 个文件</span>
@@ -394,6 +428,7 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
                 </aside>
 
                 <section className="transfer-main">
+                  {!snap.full ? (
                   <div className="transfer-book-row">
                     <div className="transfer-book-card">
                       <span className="transfer-kicker">电脑这本书</span>
@@ -416,25 +451,43 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
                           ? `${snap.device.manifest.chapterCount} 章 · ${fmtBytes(snap.device.manifest.totalBytes)}`
                           : snap.device
                             ? "第一次传会收到整本"
-                            : "扫码后自动读取"}
+                            : "还没绑定"}
                       </span>
                     </div>
                   </div>
+                  ) : (
+                    <div className="transfer-full-card">
+                      <span className="transfer-kicker">整台设备镜像</span>
+                      <b>全部书稿 + 全站数据</b>
+                      <span>接收端会被清空，再从发送端完整复制；这一步不选书。</span>
+                    </div>
+                  )}
 
                   {snap.phase === "waiting" ? (
                     <div className="transfer-waiting">
                       <span className="transfer-spinner small" />
                       <div>
                         <b>{isPhone ? "等电脑打开并绑定这台手机" : "等手机点“绑定这台手机”"}</b>
-                        <p>
-                          {isPhone
-                            ? "电脑网页会先显示“已连接”，然后这里才会出现确认按钮。"
-                            : "手机页面会先显示“已绑定”，然后电脑这边才会出现确认按钮。"}
-                        </p>
                       </div>
                     </div>
                   ) : (
                     <>
+                      {snap.full ? (
+                        <div className="transfer-summary-row">
+                          <div>
+                            <span>传输方式</span>
+                            <b>整台镜像 · 不做差量比较</b>
+                          </div>
+                          <div>
+                            <span>接收端</span>
+                            <b>先清空书库，再完整复制</b>
+                          </div>
+                          <div>
+                            <span>一起同步</span>
+                            <b>全部书稿 / 漫画 / 打卡 / 偏好</b>
+                          </div>
+                        </div>
+                      ) : (
                       <div className="transfer-summary-row">
                         <div>
                           <span>比较结果</span>
@@ -459,26 +512,29 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
                           <b>正文 / 漫画 / 打卡日历 / 界面偏好</b>
                         </div>
                       </div>
+                      )}
 
                       <div className="transfer-direction">
                         <button
                           className={snap.direction === "pc_to_phone" ? "on" : ""}
-                          disabled={busy || !comparison || snap.phase !== "ready"}
+                          disabled={busy || (!comparison && !snap.full) || snap.phase !== "ready"}
                           onClick={() => void flip("pc_to_phone")}
                         >
                           电脑 → 手机
                         </button>
                         <button
                           className={snap.direction === "phone_to_pc" ? "on" : ""}
-                          disabled={busy || !comparison || snap.phase !== "ready"}
+                          disabled={busy || (!comparison && !snap.full) || snap.phase !== "ready"}
                           onClick={() => void flip("phone_to_pc")}
                         >
                           手机 → 电脑
                         </button>
                         <span>
-                          {comparison?.suggestedDirection === snap.direction
-                            ? "系统判断的方向"
-                            : "已手动翻转，确认后按这个方向覆盖"}
+                          {snap.full
+                            ? "整台替换：接收端先清空，再完整复制"
+                            : comparison?.suggestedDirection === snap.direction
+                              ? "系统判断的方向"
+                              : "已手动翻转，确认后按这个方向覆盖"}
                         </span>
                       </div>
 
@@ -492,6 +548,7 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
                         </div>
                       )}
 
+                      {!snap.full && (
                       <div className="transfer-items">
                         <div className="transfer-items-head">
                           <b>变化清单</b>
@@ -521,6 +578,7 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
                           </button>
                         )}
                       </div>
+                      )}
 
                       {["preparing", "transferring", "applying"].includes(snap.phase) && (
                         <div className="transfer-progress">
@@ -540,7 +598,7 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
                           </div>
                           <div className="transfer-warning">
                             <b>传输中请不要退出 Chapter</b>
-                            <span>不要锁屏，不要切走 Wi-Fi。进度按实际字节走，不会假装到 100%。</span>
+                            <span>不要锁屏，不要切走 Wi-Fi。</span>
                           </div>
                           {snap.phase === "transferring" && (
                             <button className="btn transfer-cancel" disabled={busy} onClick={() => void cancel()}>
@@ -553,13 +611,21 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
                       {snap.phase === "ready" && (
                         <div className="transfer-actions">
                           <div>
-                            <b>{chosen?.count === 0 ? "两边内容一致，仍要传一遍吗？" : "确认后只传上面这些变化"}</b>
+                            <b>
+                              {snap.full
+                                ? "确认后，接收端会被清空并整边替换"
+                                : chosen?.count === 0
+                                  ? "两边内容一致，仍要传一遍吗？"
+                                  : "确认后只传上面这些变化"}
+                            </b>
                             <span>
-                              {chosen?.count === 0
-                                ? `当前方向：${snap.direction === "pc_to_phone" ? "电脑 → 手机" : "手机 → 电脑"}。会按整本书全量重传，不会因为“没区别”直接跳过。`
-                                : snap.direction === "pc_to_phone"
-                                ? "手机页面会收到 .chapterpack，导入后只合并变化。"
-                                : "手机会把变化包上传到电脑，电脑只覆盖这些内容。"}
+                              {snap.full
+                                ? `当前方向：${snap.direction === "pc_to_phone" ? "电脑 → 手机" : "手机 → 电脑"}。会复制发送端的全部书稿和全站数据。`
+                                : chosen?.count === 0
+                                  ? `当前方向：${snap.direction === "pc_to_phone" ? "电脑 → 手机" : "手机 → 电脑"}。会按整本书全量重传。`
+                                  : snap.direction === "pc_to_phone"
+                                    ? "手机页面会收到 .chapterpack，导入后只合并变化。"
+                                    : "手机会把变化包上传到电脑，电脑只覆盖这些内容。"}
                             </span>
                           </div>
                           <button className="btn" onClick={doClose}>
@@ -567,10 +633,10 @@ export function TransferDialog({ bookPath, outline = null, onClose, onScan, onAp
                           </button>
                           <button
                             className="btn btn-primary"
-                            disabled={busy || !chosen}
+                            disabled={busy || (!chosen && !snap.full)}
                             onClick={() => void confirm()}
                           >
-                            {chosen?.count === 0 ? "仍然全量传输" : "确认传输"}
+                            {snap.full ? "确认全量替换" : chosen?.count === 0 ? "仍然全量传输" : "确认传输"}
                           </button>
                         </div>
                       )}

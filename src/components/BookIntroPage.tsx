@@ -28,6 +28,9 @@ interface Props {
   onRenameChapter?: (id: string) => void;
   onDeleteChapter?: (id: string) => void;
   onMoveChapter?: (id: string, toVolumeId: string, beforeId: string | null) => void;
+  onRenameVolume?: (id: string) => void;
+  onDeleteVolume?: (id: string) => void;
+  onMoveVolume?: (fromId: string, toId: string) => void;
 }
 
 export function BookIntroPage(props: Props) {
@@ -75,6 +78,15 @@ export function BookIntroPage(props: Props) {
     ch: Chapter;
     volumeId: string;
   } | null>(null);
+  const [volumeMenu, setVolumeMenu] = useState<{
+    x: number;
+    y: number;
+    volumeId: string;
+  } | null>(null);
+  const [dragChapter, setDragChapter] = useState<{ id: string; from: string } | null>(null);
+  const [dragVolume, setDragVolume] = useState<string | null>(null);
+  const [dropVolume, setDropVolume] = useState<string | null>(null);
+  const justDragged = useRef(false);
   const pageRef = useRef<HTMLDivElement | null>(null);
   const [compactHead, setCompactHead] = useState(false);
 
@@ -129,24 +141,90 @@ export function BookIntroPage(props: Props) {
   }, [indexedFlat, mobileVolume, q, sortDesc]);
 
   const chapterMenuItems = (ch: Chapter, volumeId: string): MenuItem[] => {
-    const otherVolume = outline.volumes.find((v) => v.id !== volumeId);
+    const targets = outline.volumes.filter((v) => v.id !== volumeId);
+    const volume = outline.volumes.find((v) => v.id === volumeId);
+    const siblings = volume?.chapters ?? [];
+    const at = siblings.findIndex((row) => row.id === ch.id);
+    const prev = at > 0 ? siblings[at - 1] : null;
+    const next = at >= 0 && at < siblings.length - 1 ? siblings[at + 1] : null;
+    const afterNext = next ? siblings[at + 2] ?? null : null;
     return [
-      { label: t("打开这一章"), icon: "book", onClick: () => props.onSelectChapter(ch.id) },
+      { label: t("打开这一章"), icon: "book", shortcut: "Enter", onClick: () => props.onSelectChapter(ch.id) },
       { label: t("重命名章节"), icon: "edit", onClick: () => props.onRenameChapter?.(ch.id) },
-      ...(otherVolume && props.onMoveChapter
-        ? [
-            {
-              label: `移到「${otherVolume.title || t("其他卷")}」`,
-              icon: "folder" as const,
-              onClick: () => props.onMoveChapter?.(ch.id, otherVolume.id, null),
-            },
-          ]
-        : []),
+      { type: "separator" },
+      {
+        label: t("在本卷内移动"),
+        icon: "grip",
+        children: [
+          {
+            label: t("上移一章"),
+            disabled: !prev || !props.onMoveChapter,
+            onClick: () => prev && props.onMoveChapter?.(ch.id, volumeId, prev.id),
+          },
+          {
+            label: t("下移一章"),
+            disabled: !next || !props.onMoveChapter,
+            onClick: () => next && props.onMoveChapter?.(ch.id, volumeId, afterNext?.id ?? null),
+          },
+        ],
+      },
+      {
+        label: t("移动到其他卷"),
+        icon: "folder",
+        children: targets.length
+          ? targets.map((v) => ({
+              label: v.title || t("未命名卷"),
+              onClick: () => props.onMoveChapter?.(ch.id, v.id, null),
+            }))
+          : [{ label: t("没有其他卷"), disabled: true }],
+      },
+      {
+        label: t("移到本卷末尾"),
+        icon: "arrow",
+        disabled: !props.onMoveChapter,
+        onClick: () => props.onMoveChapter?.(ch.id, volumeId, null),
+      },
+      { type: "separator" },
       {
         label: t("删除这一章"),
         icon: "trash",
         danger: true,
+        shortcut: "Del",
         onClick: () => props.onDeleteChapter?.(ch.id),
+      },
+    ];
+  };
+
+  const volumeMenuItems = (volId: string, index: number): MenuItem[] => {
+    const prev = outline.volumes[index - 1];
+    const next = outline.volumes[index + 1];
+    return [
+      { type: "label", label: t("卷操作") },
+      { label: t("在本卷新建一章"), icon: "plus", onClick: () => props.onAddChapter?.(volId) },
+      { label: t("重命名本卷"), icon: "edit", onClick: () => props.onRenameVolume?.(volId) },
+      { type: "separator" },
+      {
+        label: t("移动位置"),
+        icon: "grip",
+        children: [
+          {
+            label: t("上移一卷"),
+            disabled: !prev || !props.onMoveVolume,
+            onClick: () => prev && props.onMoveVolume?.(volId, prev.id),
+          },
+          {
+            label: t("下移一卷"),
+            disabled: !next || !props.onMoveVolume,
+            onClick: () => next && props.onMoveVolume?.(volId, next.id),
+          },
+        ],
+      },
+      { type: "separator" },
+      {
+        label: t("删除本卷"),
+        icon: "trash",
+        danger: true,
+        onClick: () => props.onDeleteVolume?.(volId),
       },
     ];
   };
@@ -259,7 +337,7 @@ export function BookIntroPage(props: Props) {
                   </span>
                   <span>
                     <b>{meta.targetWords ? `${Math.min(100, Math.round((total / meta.targetWords) * 100))}%` : "0%"}</b>
-                    {t("目标")}
+                    {t("完成")}
                   </span>
                 </>
               )}
@@ -421,7 +499,7 @@ export function BookIntroPage(props: Props) {
               <div className="intro-m-meta">
                 <span><b>{outline.volumes.length}</b>{t("卷")}</span>
                 <span><b>{flat.length}</b>{comic ? t("话") : t("章")}</span>
-                <span><b>{meta.targetWords ? `${Math.min(100, Math.round((total / meta.targetWords) * 100))}%` : "0%"}</b>{t("目标")}</span>
+                <span><b>{meta.targetWords ? `${Math.min(100, Math.round((total / meta.targetWords) * 100))}%` : "0%"}</b>{t("完成")}</span>
               </div>
               <div className="intro-m-info-actions">
                 <button className="btn btn-outline" onClick={props.onBookSettings}>
@@ -479,12 +557,78 @@ export function BookIntroPage(props: Props) {
                   .slice(0, vi)
                   .reduce((n, v) => n + v.chapters.length, 0);
                 return (
-                  <article className={`intro-volume${open ? " open" : ""}`} key={vol.id}>
+                  <article
+                    className={`intro-volume${open ? " open" : ""}${
+                      dropVolume === vol.id ? " drop-on" : ""
+                    }${dragVolume === vol.id ? " dragging-volume" : ""}`}
+                    key={vol.id}
+                    onDragOver={(e) => {
+                      if (!dragChapter && !dragVolume) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDropVolume(vol.id);
+                      if (dragChapter && openVolume !== vol.id) setOpenVolume(vol.id);
+                    }}
+                    onDragLeave={(e) => {
+                      const next = e.relatedTarget as Node | null;
+                      if (next && e.currentTarget.contains(next)) return;
+                      setDropVolume((v) => (v === vol.id ? null : v));
+                    }}
+                    onDrop={(e) => {
+                      if (!dragChapter && !dragVolume) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (dragChapter) {
+                        props.onMoveChapter?.(dragChapter.id, vol.id, null);
+                        setOpenVolume(vol.id);
+                      } else if (dragVolume && dragVolume !== vol.id && props.onMoveVolume) {
+                        props.onMoveVolume(dragVolume, vol.id);
+                        setOpenVolume(vol.id);
+                      }
+                      setDragChapter(null);
+                      setDragVolume(null);
+                      setDropVolume(null);
+                      justDragged.current = true;
+                      window.setTimeout(() => {
+                        justDragged.current = false;
+                      }, 60);
+                    }}
+                  >
                     <button
                       className="intro-volume-head"
-                      onClick={() => setOpenVolume(open ? null : vol.id)}
+                      onClick={() => {
+                        if (justDragged.current) return;
+                        setOpenVolume(open ? null : vol.id);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setVolumeMenu({ x: e.clientX, y: e.clientY, volumeId: vol.id });
+                      }}
+                      draggable
+                      onDragStart={(e) => {
+                        setDragVolume(vol.id);
+                        justDragged.current = true;
+                        e.dataTransfer.effectAllowed = "move";
+                        try {
+                          e.dataTransfer.setData("application/x-chapter-volume", vol.id);
+                          e.dataTransfer.setData("text/plain", vol.id);
+                        } catch {
+                          /* ignore */
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDragVolume(null);
+                        setDropVolume(null);
+                        window.setTimeout(() => {
+                          justDragged.current = false;
+                        }, 60);
+                      }}
                       aria-expanded={open}
                     >
+                      <span className="intro-volume-grip" aria-hidden="true">
+                        <Icon name="grip" size={13} />
+                      </span>
                       <span className="intro-volume-no">{String(vi + 1).padStart(2, "0")}</span>
                       <span className="intro-volume-name">
                         <b>{vol.title || `${t("第")}${vi + 1}${t("卷")}`}</b>
@@ -503,13 +647,61 @@ export function BookIntroPage(props: Props) {
                           vol.chapters.map((ch, ci) => (
                             <button
                               key={ch.id}
-                              className={`intro-chapter${ch.id === activeId ? " current" : ""}`}
-                              onClick={() => props.onSelectChapter(ch.id)}
+                              className={`intro-chapter${ch.id === activeId ? " current" : ""}${
+                                dragChapter?.id === ch.id ? " is-drag-source" : ""
+                              }${dropVolume === vol.id && dragChapter ? " drop-slot" : ""}`}
+                              onClick={() => {
+                                if (justDragged.current) return;
+                                props.onSelectChapter(ch.id);
+                              }}
                               onContextMenu={(e) => {
                                 e.preventDefault();
+                                e.stopPropagation();
                                 setChapterMenu({ x: e.clientX, y: e.clientY, ch, volumeId: vol.id });
                               }}
+                              draggable
+                              onDragStart={(e) => {
+                                setDragChapter({ id: ch.id, from: vol.id });
+                                justDragged.current = true;
+                                e.dataTransfer.effectAllowed = "move";
+                                try {
+                                  e.dataTransfer.setData("application/x-chapter-id", ch.id);
+                                  e.dataTransfer.setData("text/plain", ch.id);
+                                } catch {
+                                  /* ignore */
+                                }
+                              }}
+                              onDragEnd={() => {
+                                setDragChapter(null);
+                                setDropVolume(null);
+                                window.setTimeout(() => {
+                                  justDragged.current = false;
+                                }, 60);
+                              }}
+                              onDragOver={(e) => {
+                                if (!dragChapter || dragChapter.id === ch.id) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setDropVolume(vol.id);
+                                if (openVolume !== vol.id) setOpenVolume(vol.id);
+                              }}
+                              onDrop={(e) => {
+                                if (!dragChapter || dragChapter.id === ch.id) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                props.onMoveChapter?.(dragChapter.id, vol.id, ch.id);
+                                setOpenVolume(vol.id);
+                                setDragChapter(null);
+                                setDropVolume(null);
+                                justDragged.current = true;
+                                window.setTimeout(() => {
+                                  justDragged.current = false;
+                                }, 60);
+                              }}
                             >
+                              <span className="intro-chapter-handle" aria-hidden="true">
+                                <Icon name="grip" size={12} />
+                              </span>
                               <span className="intro-chapter-no">
                                 {String(firstIndex + ci + 1).padStart(2, "0")}
                               </span>
@@ -598,6 +790,17 @@ export function BookIntroPage(props: Props) {
           y={chapterMenu.y}
           items={chapterMenuItems(chapterMenu.ch, chapterMenu.volumeId)}
           onClose={() => setChapterMenu(null)}
+        />
+      )}
+      {volumeMenu && (
+        <ContextMenu
+          x={volumeMenu.x}
+          y={volumeMenu.y}
+          items={volumeMenuItems(
+            volumeMenu.volumeId,
+            Math.max(0, outline.volumes.findIndex((v) => v.id === volumeMenu.volumeId)),
+          )}
+          onClose={() => setVolumeMenu(null)}
         />
       )}
     </div>

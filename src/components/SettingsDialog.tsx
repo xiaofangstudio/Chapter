@@ -640,7 +640,7 @@ function GitPanel({ projectPath, onReloadProject, onSaveCurrent }: {
 }
 
 function AboutPanel({ language }: { language: UiLanguage }) {
-  const [version, setVersion] = useState("1.3.4");
+  const [version, setVersion] = useState("1.9.10");
   const [copied, setCopied] = useState(false);
   const [treasure, setTreasure] = useState(false);
   useEffect(() => {
@@ -693,7 +693,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
       ? "appearance"
       : (props.initialSection ?? "appearance"),
   );
-  const [version, setVersion] = useState("1.3.4");
+  const [version, setVersion] = useState("1.9.10");
   useEffect(() => {
     getVersion().then(setVersion).catch(() => {});
   }, []);
@@ -937,7 +937,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                   <h3>{t("作者名片")}</h3>
                   <span>{t("只保存在这台设备")}</span>
                 </div>
-                <p className="set-note">{t("头像、名字、天气和温度都可以自己填。不上传，不联网。")}</p>
+                <p className="set-note">{t("头像与名字只存在本机；天气只向气象接口读取，不上传原稿。")}</p>
 
                 <div className="set-profile">
                   <div className="set-profile-avatar">
@@ -977,28 +977,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
                         onChange={(e) => patchProfile({ name: e.target.value })}
                       />
                     </label>
-                    <div className="set-profile-pair">
-                      <label className="set-profile-field">
-                        <span>{t("天气")}</span>
-                        <input
-                          className="input"
-                          value={props.profile.weather}
-                          maxLength={16}
-                          placeholder={t("晴朗")}
-                          onChange={(e) => patchProfile({ weather: e.target.value })}
-                        />
-                      </label>
-                      <label className="set-profile-field">
-                        <span>{t("温度")}</span>
-                        <input
-                          className="input"
-                          value={props.profile.temperature}
-                          maxLength={8}
-                          placeholder="14"
-                          onChange={(e) => patchProfile({ temperature: e.target.value })}
-                        />
-                      </label>
-                    </div>
+                    <p className="set-weather-auto">
+                      <Icon name="cloud" size={13} />
+                      {t("天气与温度由系统自动获取，不需要在这里填写。")}
+                    </p>
                   </div>
                 </div>
                 {avatarError && <p className="set-error">{avatarError}</p>}

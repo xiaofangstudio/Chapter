@@ -24,12 +24,31 @@ export function collectAppData(): string | null {
   return text.length <= MAX_BYTES ? text : null;
 }
 
-export function applyAppData(raw?: string | null): AppDataPack | null {
+export function clearAppData() {
+  if (typeof localStorage === "undefined") return;
+  const doomed: string[] = [];
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith("chapter.")) doomed.push(key);
+  }
+  for (const key of doomed) localStorage.removeItem(key);
+  window.dispatchEvent(new CustomEvent("chapter:appdata", { detail: {} }));
+}
+
+export function applyAppData(raw?: string | null, replace = false): AppDataPack | null {
   if (!raw) return null;
   try {
     const pack = JSON.parse(raw) as AppDataPack;
     if (!pack || pack.version !== 1 || !pack.entries || typeof pack.entries !== "object") {
       return null;
+    }
+    if (replace && typeof localStorage !== "undefined") {
+      const doomed: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith("chapter.")) doomed.push(key);
+      }
+      for (const key of doomed) localStorage.removeItem(key);
     }
     for (const [key, value] of Object.entries(pack.entries)) {
       if (!key.startsWith("chapter.") || typeof value !== "string") continue;

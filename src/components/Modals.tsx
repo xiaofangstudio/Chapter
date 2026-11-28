@@ -459,7 +459,7 @@ export function ConfirmDialog({
         </>
       }
     >
-      <div style={{ fontSize: 13, lineHeight: 1.9, color: "var(--text-2)" }}>{message}</div>
+      <div className="modal-copy">{message}</div>
     </Modal>
   );
 }

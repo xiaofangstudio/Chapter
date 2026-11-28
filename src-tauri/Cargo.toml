@@ -30,6 +30,8 @@ tiny_http = "0.12"
 # 手机互传：内容指纹与一次性口令
 sha2 = "0.10"
 fastrand = "2"
+# 手机扫完二维码后，配对接口走 Rust 原生 HTTP，避开 WebView 的跨域与明文限制
+reqwest = { version = "0.12", default-features = false, features = ["json", "charset", "stream"] }
 tauri-plugin-sharekit = "0.4.0-rc.8"
 tauri-plugin-stt = { path = "vendor/tauri-plugin-stt" }
 

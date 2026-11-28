@@ -21,6 +21,7 @@ interface Props {
   onDeleteChapter: (chapterId: string) => void;
   onRenameVolume: (volId: string) => void;
   onDeleteVolume: (volId: string) => void;
+  onMoveVolume: (fromId: string, toId: string) => void;
   onAddScene: (chapterId: string) => void;
   onEditScene: (chapterId: string, sceneId: string) => void;
   onMoveScene: (chId: string, sceneId: string, toChapterId: string, beforeId: string | null) => void;
@@ -41,12 +42,14 @@ export function OutlineBoard(props: Props) {
     onDeleteChapter,
     onRenameVolume,
     onDeleteVolume,
+    onMoveVolume,
     onAddScene,
     onEditScene,
     onMoveScene,
   } = props;
   const [sceneMode, setSceneMode] = useState(false);
   const [drag, setDrag] = useState<{ vol: string; id: string } | null>(null);
+  const [dragVolume, setDragVolume] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -80,6 +83,7 @@ export function OutlineBoard(props: Props) {
   );
 
   const cardMenu = (chId: string, volId: string, x: number, y: number) => {
+    const targets = outline.volumes.filter((v) => v.id !== volId);
     setMenu({
       x,
       y,
@@ -87,18 +91,44 @@ export function OutlineBoard(props: Props) {
         { label: t("打开这一章"), icon: "book", onClick: () => onOpen(chId) },
         { label: t("添加一章"), icon: "plus", onClick: () => onAddChapter(volId) },
         { label: t("重命名"), icon: "edit", onClick: () => onRenameChapter(chId) },
+        { type: "separator" },
+        {
+          label: t("移动到其他卷"),
+          icon: "folder",
+          children: targets.length
+            ? targets.map((v) => ({
+                label: v.title || t("未命名卷"),
+                onClick: () => onMoveChapter(chId, v.id, null),
+              }))
+            : [{ label: t("没有其他卷"), disabled: true }],
+        },
+        { type: "separator" },
         { label: t("删除本章"), icon: "trash", danger: true, onClick: () => onDeleteChapter(chId) },
       ],
     });
   };
 
   const volumeMenu = (volId: string, x: number, y: number) => {
+    const index = outline.volumes.findIndex((v) => v.id === volId);
+    const prev = outline.volumes[index - 1];
+    const next = outline.volumes[index + 1];
     setMenu({
       x,
       y,
       items: [
+        { type: "label", label: t("卷操作") },
         { label: t("添加一章"), icon: "plus", onClick: () => onAddChapter(volId) },
         { label: t("重命名本卷"), icon: "edit", onClick: () => onRenameVolume(volId) },
+        { type: "separator" },
+        {
+          label: t("移动位置"),
+          icon: "grip",
+          children: [
+            { label: t("上移一卷"), disabled: !prev, onClick: () => prev && onMoveVolume(volId, prev.id) },
+            { label: t("下移一卷"), disabled: !next, onClick: () => next && onMoveVolume(volId, next.id) },
+          ],
+        },
+        { type: "separator" },
         { label: t("删除本卷"), icon: "trash", danger: true, onClick: () => onDeleteVolume(volId) },
       ],
     });
@@ -173,14 +203,46 @@ export function OutlineBoard(props: Props) {
           running += vol.chapters.length;
           const volWords = vol.chapters.reduce((a, c) => a + (c.words || 0), 0);
           return (
-            <section className="board-vol" key={vol.id}>
+            <section
+              className={`board-vol${dragVolume === vol.id ? " dragging-volume" : ""}`}
+              key={vol.id}
+              onDragOver={(e) => {
+                if (!dragVolume) return;
+                e.preventDefault();
+                setOver(vol.id);
+              }}
+              onDrop={(e) => {
+                if (!dragVolume) return;
+                e.preventDefault();
+                if (dragVolume !== vol.id) onMoveVolume(dragVolume, vol.id);
+                setDragVolume(null);
+                setOver(null);
+              }}
+            >
               <div
-                className="board-vol-head"
+                className={`board-vol-head${over === vol.id && dragVolume ? " drop-on" : ""}`}
+                draggable
+                onDragStart={(e) => {
+                  setDragVolume(vol.id);
+                  e.dataTransfer.effectAllowed = "move";
+                  try {
+                    e.dataTransfer.setData("application/x-chapter-volume", vol.id);
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+                onDragEnd={() => {
+                  setDragVolume(null);
+                  setOver(null);
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   volumeMenu(vol.id, e.clientX, e.clientY);
                 }}
               >
+                <span className="vol-grip" title={t("拖动本卷")}>
+                  <Icon name="grip" size={12} />
+                </span>
                 <span className="vol-no">{String(vi + 1).padStart(2, "0")}</span>
                 <h3>{vol.title || t("未命名卷")}</h3>
                 <span className="rule" />

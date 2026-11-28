@@ -5,6 +5,7 @@ import "./styles/app.css";
 import "./styles/comic.css";
 import "./styles/mobile.css";
 import "./styles/ui-flat.css";
+import "./styles/languages.css";
 import { LANGUAGES, type UiLanguage } from "./types";
 import { ensureUiPack, setUiLanguage } from "./lib/i18n";
 
@@ -29,4 +30,10 @@ setUiLanguage(lang);
 
 void (lang === "zh" ? Promise.resolve() : ensureUiPack(lang))
   .catch(() => undefined)
-  .finally(() => root.render(<App />));
+  .finally(() => {
+    try {
+      root.render(<App />);
+    } catch (error) {
+      console.error(error);
+    }
+  });

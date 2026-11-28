@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { BookSummary } from "../types";
 import { fmtWords } from "../lib/text";
@@ -22,15 +22,22 @@ const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(ma
  * 裁切、上下翻面，而且每本书都要多画四层。这里改成一张平面封面，侧面用两条
  * 跟角度收放的纸边来表现厚度；视觉上仍是书，合成成本却接近一张图片。
  */
-const SLOT_VISIBLE = 4.6;
+const SLOT_VISIBLE = 3.2;
 
 interface BookObjectProps {
   book: BookSummary;
   coverUrl?: string;
   className?: string;
+  /** 只有焦点书需要六个 3D 面；两侧书用单张平面封面，少画五层。 */
+  detail?: boolean;
 }
 
-export function BookObject({ book, coverUrl, className = "" }: BookObjectProps) {
+export const BookObject = memo(function BookObject({
+  book,
+  coverUrl,
+  className = "",
+  detail = true,
+}: BookObjectProps) {
   const depth = spineDepth(book.words);
   const template = resolveCoverTemplate(book.coverStyle, book.title);
   const custom = Boolean(coverUrl);
@@ -49,17 +56,12 @@ export function BookObject({ book, coverUrl, className = "" }: BookObjectProps) 
 
   return (
     <div
-      className={`book3d flat-book ${custom ? "custom-cover" : "default-cover"}${thin ? " thin-book" : ""} ${className}`.trim()}
+      className={`book3d flat-book ${custom ? "custom-cover" : "default-cover"}${thin ? " thin-book" : ""}${
+        detail ? "" : " book-simple"
+      } ${className}`.trim()}
       style={style}
     >
       <span className="bc-shadow" aria-hidden="true" />
-      <span className="bc-back" aria-hidden="true" />
-      <span className="bc-top" aria-hidden="true" />
-      <span className="bc-bottom" aria-hidden="true" />
-      <span className="bc-spine" aria-hidden="true">
-        <i className="bc-spine-title">{book.title}</i>
-      </span>
-      <span className="bc-pages" aria-hidden="true" />
       <div className="bc-face">
         <NovelCover
           title={book.title}
@@ -67,14 +69,25 @@ export function BookObject({ book, coverUrl, className = "" }: BookObjectProps) 
           coverUrl={coverUrl}
           template={book.coverStyle}
           className="bc-cover"
-          loading="eager"
+          loading={detail ? "eager" : "lazy"}
         />
         <span className="bc-sheen" aria-hidden="true" />
         <span className="bc-edge" aria-hidden="true" />
       </div>
+      {detail && (
+        <>
+          <span className="bc-back" aria-hidden="true" />
+          <span className="bc-top" aria-hidden="true" />
+          <span className="bc-bottom" aria-hidden="true" />
+          <span className="bc-spine" aria-hidden="true">
+            <i className="bc-spine-title">{book.title}</i>
+          </span>
+          <span className="bc-pages" aria-hidden="true" />
+        </>
+      )}
     </div>
   );
-}
+});
 
 interface BookStageProps {
   books: BookSummary[];
@@ -115,9 +128,11 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
   const count = books.length;
   const maxPos = Math.max(0, count - 1);
   const [focus, setFocus] = useState(initial);
+  const [detailFocus, setDetailFocus] = useState(initial);
   const [closing, setClosing] = useState(false);
   const [entering, setEntering] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  const [lite, setLite] = useState(false);
   const [flight, setFlight] = useState<FlightState | null>(
     originRect ? { phase: "in", rect: originRect } : null,
   );
@@ -132,11 +147,14 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
   const tiltRef = useRef(new Map<number, { x: number; y: number }>());
   const slotRefs = useRef(new Map<number, HTMLDivElement>());
   const tiltEls = useRef(new Map<number, HTMLDivElement>());
+  const slotPaint = useRef(new Map<number, { transform: string; opacity: string; zIndex: string; pointerEvents: string }>());
+  const tiltPaint = useRef(new Map<number, string>());
   const flowRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const flightRef = useRef<HTMLDivElement | null>(null);
   const sizeRef = useRef({ w: 0, h: 0 });
   const pointerRef = useRef({ x: 0, y: 0, active: false });
+  const finePointerRef = useRef(false);
   const dragRef = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
   const rafRef = useRef(0);
@@ -146,14 +164,18 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
   const revealedAt = useRef(0);
   const enteringRef = useRef(false);
   const enterRef = useRef<() => void>(() => undefined);
+  const liteRef = useRef(false);
+  const frameCost = useRef({ frames: 0, total: 0 });
+  const detailFocusRef = useRef(initial);
 
   const focused = books[focus];
 
   const visible = useMemo(() => {
-    const from = Math.max(0, focus - 5);
-    const to = Math.min(count, focus + 6);
+    const side = lite ? 2 : 3;
+    const from = Math.max(0, focus - side);
+    const to = Math.min(count, focus + side + 1);
     return books.slice(from, to).map((b, idx) => ({ b, i: from + idx }));
-  }, [books, count, focus]);
+  }, [books, count, focus, lite]);
 
   /**
    * 一帧内只改 DOM 的 transform/opacity，不让 React 跟着滚动重渲染。
@@ -173,17 +195,32 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
     const py = pointerRef.current.y;
     const spacing = w < 900 ? 150 : w < 1200 ? 168 : Math.min(196, Math.max(176, w * 0.122));
     const focusNow = focusRef.current;
+    const vw = window.innerWidth || w;
+    const vh = window.innerHeight || h;
     let tiltMoving = false;
+    const slotVisible = liteRef.current ? 2.4 : SLOT_VISIBLE;
 
-    for (let i = 0; i < count; i += 1) {
-      const slot = slotRefs.current.get(i);
-      if (!slot) continue;
+    // 只遍历当前挂着的 4–7 个槽，不再按整座书库的册数空跑。
+    for (const [i, slot] of slotRefs.current) {
       const off = i - p;
       const abs = Math.abs(off);
+      const last = slotPaint.current.get(i) ?? {
+        transform: "",
+        opacity: "",
+        zIndex: "",
+        pointerEvents: "",
+      };
 
-      if (abs > SLOT_VISIBLE) {
-        slot.style.opacity = "0";
-        slot.style.pointerEvents = "none";
+      if (abs > slotVisible) {
+        if (last.opacity !== "0") {
+          slot.style.opacity = "0";
+          last.opacity = "0";
+        }
+        if (last.pointerEvents !== "none") {
+          slot.style.pointerEvents = "none";
+          last.pointerEvents = "none";
+        }
+        slotPaint.current.set(i, last);
         continue;
       }
 
@@ -196,9 +233,23 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
       const z = -abs * 108;
       const rot = clamp(-off * 46, -68, 68);
       const scale = 1 / (1 + abs * 0.16);
-      slot.style.transform = `translate(-50%, -50%) translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, ${z.toFixed(2)}px) rotateY(${rot.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
-      slot.style.zIndex = String(i === focusNow ? 74 : 70 - Math.round(abs * 8));
-      slot.style.pointerEvents = revealedRef.current && abs < 2.6 ? "auto" : "none";
+      const transform = `translate(-50%, -50%) translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, ${z.toFixed(2)}px) rotateY(${rot.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+      if (last.transform !== transform) {
+        slot.style.transform = transform;
+        last.transform = transform;
+      }
+
+      const zIndex = String(i === focusNow ? 74 : 70 - Math.round(abs * 8));
+      if (last.zIndex !== zIndex) {
+        slot.style.zIndex = zIndex;
+        last.zIndex = zIndex;
+      }
+
+      const pointerEvents = revealedRef.current && abs < 2.6 ? "auto" : "none";
+      if (last.pointerEvents !== pointerEvents) {
+        slot.style.pointerEvents = pointerEvents;
+        last.pointerEvents = pointerEvents;
+      }
 
       let opacity = 1 - Math.min(0.58, abs * 0.11);
       if (revealedRef.current) {
@@ -208,38 +259,60 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
       } else {
         opacity = 0;
       }
-      slot.style.opacity = opacity.toFixed(3);
+      const opacityText = opacity.toFixed(3);
+      if (last.opacity !== opacityText) {
+        slot.style.opacity = opacityText;
+        last.opacity = opacityText;
+      }
+      slotPaint.current.set(i, last);
 
       const tilt = tiltEls.current.get(i);
-      if (tilt) {
-        const isFocus = i === focusNow;
-        const nx = clamp((px - (w / 2 + x)) / Math.max(230, w * 0.25), -1.15, 1.15);
-        // 上下方向与鼠标一致：鼠标在上，书的上沿向观察者抬起。
-        const ny = clamp((py - (h / 2 + y)) / Math.max(150, h * 0.38), -1.15, 1.15);
-        // 焦点书先立起一个固定侧角，书脊和纸边才真的朝向观察者；
-        // 鼠标再在这个基准上加减，而不是把整本书压成一张正面卡片。
-        const baseX = isFocus ? -4 : 0;
-        const baseY = isFocus ? 24 : 0;
-        const targetX = baseX + (isFocus && active ? clamp(-ny * 7.2, -9, 9) : 0);
-        const targetY = baseY + (isFocus && active ? clamp(nx * 8.4, -12, 12) : 0);
-        const cur = tiltRef.current.get(i) ?? { x: 0, y: 0 };
-        const ease = 1 - Math.pow(0.8, 1.15);
-        cur.x += (targetX - cur.x) * ease;
-        cur.y += (targetY - cur.y) * ease;
-        if (Math.abs(targetX - cur.x) > 0.035 || Math.abs(targetY - cur.y) > 0.035) tiltMoving = true;
-        tiltRef.current.set(i, cur);
-        tilt.style.transform = `rotateX(${cur.x.toFixed(2)}deg) rotateY(${cur.y.toFixed(2)}deg)`;
+      if (!tilt) continue;
 
-        /* 总角度决定哪一条纸边朝向观察者；两条边互斥，避免同时贴在封面上。 */
-        const totalY = rot + cur.y;
-        const pageK = Math.min(1, Math.abs(Math.sin((totalY * Math.PI) / 180)));
-        tilt.style.setProperty("--page-k", pageK.toFixed(3));
-        const side = totalY > 3 ? "spine" : totalY < -3 ? "pages" : "";
-        if (tilt.dataset.side !== side) {
-          tilt.dataset.side = side;
-          tilt.classList.toggle("spine-on", side === "spine");
-          tilt.classList.toggle("pages-on", side === "pages");
+      // lite 模式不再给焦点书做逐帧倾斜，省掉一层 preserve-3d 的样式重算。
+      if (liteRef.current || i !== focusNow) {
+        const identity = "rotateX(0deg) rotateY(0deg)";
+        if (tiltPaint.current.get(i) !== identity) {
+          tilt.style.transform = identity;
+          tiltPaint.current.set(i, identity);
         }
+        if (tilt.dataset.side) {
+          tilt.dataset.side = "";
+          tilt.classList.remove("spine-on", "pages-on");
+        }
+        continue;
+      }
+
+      // 跟手基准必须是整个视口的正中心，而不是这本书自己的矩形中心。
+      // 否则鼠标在屏幕正中时，书会按“偏下”的方向继续仰，永远回不到正面。
+      const nx = clamp((px - vw / 2) / Math.max(230, vw * 0.25), -1.15, 1.15);
+      // 上下方向与鼠标一致：鼠标在上，书的上沿向观察者抬起。
+      const ny = clamp((py - vh / 2) / Math.max(150, vh * 0.38), -1.15, 1.15);
+      // 中心点就是正面：鼠标回到屏幕中心时，封面必须朝前，不能残留固定侧角。
+      const targetX = active ? clamp(-ny * 7.2, -9, 9) : 0;
+      const targetY = active ? clamp(nx * 8.4, -12, 12) : 0;
+      const cur = tiltRef.current.get(i) ?? { x: 0, y: 0 };
+      const ease = 1 - Math.pow(0.8, 1.15);
+      cur.x += (targetX - cur.x) * ease;
+      cur.y += (targetY - cur.y) * ease;
+      if (Math.abs(targetX - cur.x) > 0.035 || Math.abs(targetY - cur.y) > 0.035) tiltMoving = true;
+      tiltRef.current.set(i, cur);
+
+      const tiltTransform = `rotateX(${cur.x.toFixed(2)}deg) rotateY(${cur.y.toFixed(2)}deg)`;
+      if (tiltPaint.current.get(i) !== tiltTransform) {
+        tilt.style.transform = tiltTransform;
+        tiltPaint.current.set(i, tiltTransform);
+      }
+
+      /* 总角度决定哪一条纸边朝向观察者；两条边互斥，避免同时贴在封面上。 */
+      const totalY = rot + cur.y;
+      const pageK = Math.min(1, Math.abs(Math.sin((totalY * Math.PI) / 180)));
+      tilt.style.setProperty("--page-k", pageK.toFixed(3));
+      const side = totalY > 3 ? "spine" : totalY < -3 ? "pages" : "";
+      if (tilt.dataset.side !== side) {
+        tilt.dataset.side = side;
+        tilt.classList.toggle("spine-on", side === "spine");
+        tilt.classList.toggle("pages-on", side === "pages");
       }
     }
 
@@ -256,7 +329,24 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
       }
       const last = lastTs.current || ts - 16.67;
       lastTs.current = ts;
-      const dt = clamp((ts - last) / 16.67, 0.25, 3);
+      const raw = ts - last;
+      const dt = clamp(raw / 16.67, 0.25, 3);
+
+      // 自适应降级：连续一帧一帧地量真实耗时。低于约 50fps 时自动切 lite：
+      // 少挂两本书、关掉焦点书逐帧倾斜和 3D 厚边，保住滑动时不掉帧。
+      if (!liteRef.current && raw > 0 && raw < 80 && ts > revealedAt.current + 1200) {
+        frameCost.current.frames += 1;
+        frameCost.current.total += raw;
+        if (frameCost.current.frames >= 42) {
+          const avg = frameCost.current.total / frameCost.current.frames;
+          frameCost.current.frames = 0;
+          frameCost.current.total = 0;
+          if (avg > 19.5) {
+            liteRef.current = true;
+            setLite(true);
+          }
+        }
+      }
       const target = targetRef.current;
       const dx = target - posRef.current;
       velRef.current += dx * 0.1 * dt;
@@ -283,6 +373,12 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
       } else {
         posRef.current = targetRef.current;
         paint();
+        // 3D 厚边只在停下来的那本书上挂一次。滚动途中不再一本书一本书地
+        // 卸 5 个面、再装 5 个面，避免每次越过书脊都触发一轮 DOM 重建。
+        if (detailFocusRef.current !== focusRef.current) {
+          detailFocusRef.current = focusRef.current;
+          setDetailFocus(focusRef.current);
+        }
         rafRef.current = 0;
         lastTs.current = 0;
       }
@@ -299,6 +395,25 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
     [kick, maxPos],
   );
 
+  // 只有带悬浮能力的精细指针（鼠标/触控板）才做跟随倾斜。
+  // 手机、平板、小窗触控都没有“鼠标位置”这个概念，封面保持正面。
+  useEffect(() => {
+    const mq = window.matchMedia("(hover: hover) and (pointer: fine)");
+    // 部分安卓 WebView 会把触屏误报成 fine pointer；手机系统本身没有鼠标，
+    // 这里再用 UA 兜一层，保证手机上封面永远正对屏幕。
+    const isPhone = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const sync = () => {
+      finePointerRef.current = mq.matches && !isPhone;
+      if (!finePointerRef.current) {
+        pointerRef.current.active = false;
+        kick();
+      }
+    };
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [kick]);
+
   const jumpTo = useCallback(
     (idx: number) => {
       const next = clamp(idx, 0, maxPos);
@@ -307,6 +422,8 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
       velRef.current = 0;
       focusRef.current = next;
       setFocus(next);
+      detailFocusRef.current = next;
+      setDetailFocus(next);
       paint();
       kick();
     },
@@ -466,12 +583,14 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
   }, [flight?.phase, kick]);
 
   // 舞台尺寸量好后再画第一帧，避免飞行目标落在未布局的位置。
+  // 注意不要跟随 visible 变化同步重绘：切书时的 React 渲染已经够重，
+  // 新加的侧面书让正在跑的 RAF 下一帧接上即可，避免每次聚焦都强制同步布局。
   useLayoutEffect(() => {
     const flow = flowRef.current;
     if (flow) sizeRef.current = { w: flow.clientWidth, h: flow.clientHeight };
     paint();
     kick();
-  }, [visible, paint, kick]);
+  }, [paint, kick]);
 
   useEffect(() => {
     document.body.classList.add("stage-live");
@@ -494,8 +613,11 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
     if (closing || entering) return;
     const flow = flowRef.current;
     if (!flow) return;
-    const rect = flow.getBoundingClientRect();
-    pointerRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top, active: true };
+    if (finePointerRef.current) {
+      pointerRef.current = { x: e.clientX, y: e.clientY, active: true };
+    } else if (pointerRef.current.active) {
+      pointerRef.current.active = false;
+    }
     const drag = dragRef.current;
     if (drag?.active) {
       const now = performance.now();
@@ -647,7 +769,7 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
   return (
     <div
       ref={stageRef}
-      className={`book-focus${entering ? " entering" : ""}${closing ? " closing" : ""}${revealed ? "" : " is-revealing"}`}
+      className={`book-focus${entering ? " entering" : ""}${closing ? " closing" : ""}${revealed ? "" : " is-revealing"}${lite ? " is-lite" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-label={t("书架")}
@@ -702,7 +824,10 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
                 key={b.path}
                 ref={(el) => {
                   if (el) slotRefs.current.set(i, el);
-                  else slotRefs.current.delete(i);
+                  else {
+                    slotRefs.current.delete(i);
+                    slotPaint.current.delete(i);
+                  }
                 }}
                 data-stage-book={i}
                 className={`book-slot${isFocus ? " is-focus" : ""}`}
@@ -720,11 +845,14 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
                 <div
                   ref={(el) => {
                     if (el) tiltEls.current.set(i, el);
-                    else tiltEls.current.delete(i);
+                    else {
+                      tiltEls.current.delete(i);
+                      tiltPaint.current.delete(i);
+                    }
                   }}
                   className="book-tilt"
                 >
-                  <BookObject book={b} coverUrl={coverFor(b, covers)} />
+                  <BookObject book={b} coverUrl={coverFor(b, covers)} detail={i === detailFocus} />
                 </div>
               </div>
             );
@@ -745,7 +873,7 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
         )}
 
         {focused && (
-          <div className="book-focus-info" key={focused.path}>
+          <div className="book-focus-info">
             <h2>{focused.title}</h2>
             <p>
               {focused.author || t("佚名")} ·{" "}

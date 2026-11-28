@@ -103,9 +103,11 @@ export function useProximityGlow() {
       }, 180);
     };
 
+    const stageLive = () => document.body.classList.contains("stage-live");
+
     const paint = (time: number) => {
       paintTimer = 0;
-      if (stopped || scrolling || time - lastPaint < 90 || !motionAllows()) return;
+      if (stopped || scrolling || stageLive() || time - lastPaint < 90 || !motionAllows()) return;
       lastPaint = time;
       for (const item of items) {
         const { el, rect } = item;
@@ -153,6 +155,8 @@ export function useProximityGlow() {
     const loop = () => {
       raf = 0;
       if (stopped) return;
+      // 3D 书架有自己的 RAF；全局光标光晕此时整层隐藏，别再空跑一条全屏合成。
+      if (stageLive()) return;
       const ease = reduce ? 1 : 0.34;
       cx += (tx - cx) * ease;
       cy += (ty - cy) * ease;
@@ -162,6 +166,7 @@ export function useProximityGlow() {
     };
 
     const onMove = (e: PointerEvent) => {
+      if (stageLive()) return;
       tx = e.clientX;
       ty = e.clientY;
       if (!raf && !reduce) raf = requestAnimationFrame(loop);

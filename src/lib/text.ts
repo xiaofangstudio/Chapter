@@ -1,32 +1,9 @@
-/** 字数：中文按字，拉丁按词，标点空白不计（与 Rust 侧口径一致）。 */
+/** 字数：按用户口径统计“本章字数”——每个 Unicode 字符都算，含空格、标点与省略号。 */
 import { t } from "./i18n";
 
 export function countWords(text: string): number {
-  // 长章节热路径：不分配 100 万个 match 结果数组，逐码点扫描。
   let count = 0;
-  let inLatin = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i);
-    const isCjk =
-      (c >= 0x3400 && c <= 0x4dbf) ||
-      (c >= 0x4e00 && c <= 0x9fff) ||
-      (c >= 0xf900 && c <= 0xfaff) ||
-      (c >= 0x3040 && c <= 0x30ff) ||
-      (c >= 0xac00 && c <= 0xd7af);
-    const isLatin =
-      (c >= 48 && c <= 57) ||
-      (c >= 65 && c <= 90) ||
-      (c >= 97 && c <= 122);
-    if (isCjk) {
-      count += 1;
-      inLatin = false;
-    } else if (isLatin) {
-      if (!inLatin) count += 1;
-      inLatin = true;
-    } else {
-      inLatin = false;
-    }
-  }
+  for (const _ch of text) count += 1;
   return count;
 }
 
@@ -298,13 +275,24 @@ export function plainText(md: string): string {
     .replace(/^---$/gm, "");
 }
 
-export function fmtNumber(n: number): string {
+export function uiLocale(): string {
   const locale = document.documentElement.lang || "zh-CN";
-  return n.toLocaleString(locale);
+  // 字符型语言用的是自造 key（cune/runes/hiero…），不是合法 BCP-47 标签；
+  // 直接喂给 Intl 会抛 RangeError，把整个 App 卸成白屏。数字格式退回 en-US。
+  try {
+    new Intl.NumberFormat(locale);
+    return locale;
+  } catch {
+    return "en-US";
+  }
+}
+
+export function fmtNumber(n: number): string {
+  return n.toLocaleString(uiLocale());
 }
 
 export function fmtWords(n: number): string {
-  const locale = document.documentElement.lang || "zh-CN";
+  const locale = uiLocale();
   if (locale.startsWith("zh")) {
     if (n >= 10000) {
       const w = n / 10000;
@@ -327,7 +315,7 @@ export function dateKey(d = new Date()): string {
 export function fmtTime(ms: number): string {
   if (!ms) return "—";
   const d = new Date(ms);
-  const locale = document.documentElement.lang || "zh-CN";
+  const locale = uiLocale();
   const now = new Date();
   const sameDay = dateKey(d) === dateKey(now);
   const time = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });

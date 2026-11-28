@@ -129,8 +129,8 @@ export const api = {
     invoke<GitStatus>("git_create_branch", { path, name }),
   gitSwitchBranch: (path: string, name: string) =>
     invoke<RawProject>("git_switch_branch", { path, name }),
-  transferStart: (bookPath: string | null, appData?: string | null) =>
-    invoke<TransferSnapshot>("transfer_start", { bookPath, appData: appData ?? null }),
+  transferStart: (bookPath: string | null, appData?: string | null, full?: boolean) =>
+    invoke<TransferSnapshot>("transfer_start", { bookPath, appData: appData ?? null, full: full ?? false }),
   transferStatus: () => invoke<TransferSnapshot>("transfer_status"),
   transferDirection: (direction: "pc_to_phone" | "phone_to_pc") =>
     invoke<TransferSnapshot>("transfer_direction", { direction }),
@@ -140,8 +140,20 @@ export const api = {
   syncManifest: (path: string) => invoke<unknown>("sync_manifest", { path }),
   exportChapterpack: (path: string) =>
     invoke<string>("export_chapterpack", { path }),
+  exportFullPackage: (appData?: string | null) =>
+    invoke<string>("export_full_package", { appData: appData ?? null }),
   importChapterpack: (data: string) =>
     invoke<string>("import_chapterpack", { data }),
+  syncHttpState: (url: string) =>
+    invoke<TransferSnapshot>("sync_http_state", { url }),
+  syncHttpPair: (url: string, body: unknown) =>
+    invoke<TransferSnapshot>("sync_http_pair", { url, body }),
+  syncHttpUpload: (url: string, data: string) =>
+    invoke<void>("sync_http_upload", { url, data }),
+  syncHttpImport: (url: string) =>
+    invoke<string>("sync_http_import", { url }),
+  syncHttpReceived: (url: string, ok: boolean, error?: string | null) =>
+    invoke<void>("sync_http_received", { url, ok, error: error ?? null }),
 };
 
 export function errText(e: unknown): string {

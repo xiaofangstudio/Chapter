@@ -7,8 +7,7 @@ interface Props {
   onResult: (url: string) => void;
 }
 
-const PRIVACY =
-  "Chapter 不会上传你的任何数据，摄像头仅供您与您的另一台设备之间传输使用";
+const PRIVACY = "摄像头只用于扫描配对二维码。";
 
 export function QrScanner({ onClose, onResult }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -110,7 +109,7 @@ export function QrScanner({ onClose, onResult }: Props) {
       } catch (e) {
         const name = e instanceof DOMException ? e.name : "";
         if (name === "NotAllowedError" || name === "SecurityError") {
-          setCameraError("摄像头权限没有开启。Chapter 不会申请后台拍摄，你可以手动填写电脑上的地址。");
+          setCameraError("摄像头权限没有开启。可以手动填写电脑上的地址。");
         } else if (name === "NotFoundError" || name === "OverconstrainedError") {
           setCameraError("没有找到可用的摄像头，可以手动填写电脑上的地址。");
         } else {

@@ -13,6 +13,7 @@ import { ZH_HANT } from "./i18n-zh-hant";
 import { NEW_PACKS } from "./i18n-new";
 import { EN_FALLBACK } from "./i18n-en-fallback";
 import { isStyledLanguage, styleText } from "./i18n-style";
+import { isScriptLanguage, scriptText } from "./i18n-script";
 
 type Pack = Record<string, string>;
 
@@ -1144,7 +1145,7 @@ rebuildPacks();
 let autoLoaded = false;
 /** 首次切到非中文时懒加载大词典；之后所有语言共用同一份已加载结果。 */
 export async function ensureUiPack(lang: UiLanguage): Promise<void> {
-  if (lang === "zh" || lang === "zhTW" || isStyledLanguage(lang) || autoLoaded) return;
+  if (lang === "zh" || lang === "zhTW" || isStyledLanguage(lang) || isScriptLanguage(lang) || autoLoaded) return;
   const [autoMod, extraMod] = await Promise.all([import("./i18n-auto"), import("./i18n-extra")]);
   rebuildPacks(autoMod.AUTO_PACKS as Record<string, Pack>, extraMod.EXTRA_PACKS as Record<string, Pack>);
   autoLoaded = true;
@@ -1154,6 +1155,13 @@ let current: UiLanguage = "zh";
 
 export function setUiLanguage(lang: UiLanguage) {
   current = lang;
+  // UpsideDown 用 CSS 把整个界面真正上下翻转；文言/鲁迅切到宋体字形。
+  // 语言标识只放在 html 上，不碰组件树，切语言时不会额外重排一整页。
+  try {
+    document.documentElement.dataset.lang = lang;
+  } catch {
+    /* 非浏览器环境忽略 */
+  }
 }
 
 export function getUiLanguage(): UiLanguage {
@@ -1252,9 +1260,32 @@ export function fmtDateTime(value: number | string | Date): string {
   return formatter.format(date);
 }
 
+const styleCache = new Map<string, string>();
+
+/** 语言风格与字符转写的缓存：同一个按钮反复渲染时不再跑十几条正则。 */
 export function t(text: string): string {
+  // 某些旧数据字段可能暂时是 undefined；中文分支会原样返回，字符语言分支却会
+  // split 报错，直接把整个 React 树卸载成白屏。统一在这里挡住。
+  if (typeof text !== "string") return text as unknown as string;
   if (current === "zh") return text;
-  if (isStyledLanguage(current)) return styleText(current, text);
+  if (isScriptLanguage(current)) {
+    const key = `${current}\u0000${text}`;
+    const hit = styleCache.get(key);
+    if (hit !== undefined) return hit;
+    const out = scriptText(current, packs.en[text] ?? text);
+    if (styleCache.size > 4096) styleCache.clear();
+    styleCache.set(key, out);
+    return out;
+  }
+  if (isStyledLanguage(current)) {
+    const key = `${current}\u0000${text}`;
+    const hit = styleCache.get(key);
+    if (hit !== undefined) return hit;
+    const out = styleText(current, text);
+    if (styleCache.size > 4096) styleCache.clear();
+    styleCache.set(key, out);
+    return out;
+  }
   return packs[current]?.[text] ?? packs.en[text] ?? text;
 }
 

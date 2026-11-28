@@ -94,7 +94,7 @@ export function CoverPickerDialog({
           <span className="cover-picker-tag">
             {mode === "custom" ? t("自定义封面") : `${t("默认封面")} · ${COVER_TEMPLATES.find((c) => c.id === style)?.name ?? ""}`}
           </span>
-          <p>{t("封面会同时用在书架、切书页和介绍页，不需要再换一次。")}</p>
+          <p>{t("封面会同时用在书架、切书页和介绍页。")}</p>
           <div className="cover-picker-uses">
             <span><i>01</i>{t("工作台 · 今日封面")}</span>
             <span><i>02</i>{t("切书页 · 立体书")}</span>
@@ -205,7 +205,7 @@ export function CoverPickerDialog({
               <h3>{mode === "custom" ? t("书脊来自封面") : t("书脊颜色")}</h3>
               <p>
                 {mode === "custom"
-                  ? t("自定义封面会自动裁左侧一竖列做书脊，并保留竖排书名，不再需要单独选颜色。")
+                  ? t("自定义封面会自动裁左侧一竖列做书脊，并保留竖排书名。")
                   : t("默认封面自带书脊色；也可以在这里统一改。")}
               </p>
             </div>

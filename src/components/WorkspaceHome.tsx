@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { BookSummary, SeriesCharacter, SeriesMeta, UiLanguage } from "../types";
-import { dateKey, fmtWords, mdToHtml, relTime } from "../lib/text";
+import { dateKey, fmtWords, mdToHtml, relTime, uiLocale } from "../lib/text";
 import { t } from "../lib/i18n";
 import { companionDays, pickWelcome } from "../lib/welcome";
 import { Icon } from "./Icon";
@@ -191,7 +191,7 @@ export function WorkspaceHome({
   onSetSeriesShared,
 }: Props) {
   const now = new Date();
-  const locale = document.documentElement.lang || "zh-CN";
+  const locale = uiLocale();
   const weekLabels = useMemo(
     () =>
       Array.from({ length: 7 }, (_, i) =>
@@ -702,7 +702,7 @@ which === "transfer" ? (
                       <span className="wb-kicker">
                         {isPinned ? t("置顶的书") : t("最新更新")}
                       </span>
-                      <span className="wb-updated">{relTime(current.updatedAt)}</span>
+                      <span className="wb-updated">{language === "cat" ? t(relTime(current.updatedAt)) : relTime(current.updatedAt)}</span>
                     </div>
                     <div
                       className="wb-book-stage"
@@ -740,7 +740,7 @@ which === "transfer" ? (
                       <div>
                         <h2>{current.title}</h2>
                         <p>
-                          {current.author || t("佚名")} ·{" "}
+                          <span className="wb-book-author">{current.author || t("佚名")} · </span>
                           {currentIsComic
                             ? `${current.chapterCount} ${t("话")} · ${current.comicPages ?? 0} ${t("页")} · ${current.comicPanels ?? 0} ${t("格")}`
                             : `${current.chapterCount} ${t("章")} · ${fmtWords(current.words)} ${t("字")}`}
@@ -1184,7 +1184,7 @@ which === "transfer" ? (
                           {noteSnippet(note.text) || t("空白笔记")}
                         </em>
                         <footer>
-                          <span>{relTime(note.at)}</span>
+                          <span>{language === "cat" ? t(relTime(note.at)) : relTime(note.at)}</span>
                           {tags.slice(0, 2).map((tag) => (
                             <i key={tag}>#{tag}</i>
                           ))}

@@ -265,8 +265,6 @@ export function ProofreadDialog({
               [
                 ["halfWidth", "中文半角标点", "逗号、句号、问号等改成全角"],
                 ["quotes", "引号与括号配对", "不配对的引号、括号给提示"],
-                ["ellipsis", "省略号", "... 或 。。。 改成 ……"],
-                ["duplicates", "连续重复标点", "！！、，，合并成一个"],
               ] as const
             ).map(([key, label, desc]) => (
               <label className="proof-rule" key={key}>

@@ -1,0 +1,161 @@
+/* ══════════════════════════════════════════════════════════
+   Chapter · 语言字形
+   1) 鲁迅/文言切到宋体，别让古文长着现代黑体的脸。
+   2) UpsideDown 是整页真正转 180°，不是把字符串倒着排。
+   3) 逆天语言随包带字体，缺字时也不会变豆腐块。
+   ══════════════════════════════════════════════════════════ */
+
+@font-face {
+  font-family: "Chapter Cuneiform";
+  src: url("../assets/fonts/noto-cuneiform.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chapter Ogham";
+  src: url("../assets/fonts/noto-ogham.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chapter Coptic";
+  src: url("../assets/fonts/noto-coptic.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chapter Gothic";
+  src: url("../assets/fonts/noto-gothic.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chapter Deseret";
+  src: url("../assets/fonts/noto-deseret.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chapter Shavian";
+  src: url("../assets/fonts/noto-shavian.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chapter Tifinagh";
+  src: url("../assets/fonts/noto-tifinagh.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chapter Cherokee";
+  src: url("../assets/fonts/noto-cherokee.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chapter Nushu";
+  src: url("../assets/fonts/noto-nushu.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Chapter Hieroglyph";
+  src: url("../assets/fonts/noto-hieroglyph.ttf") format("truetype");
+  font-display: swap;
+}
+
+/* 古汉语的“字”：正文与界面都切到宋体，拉丁数字也跟随。 */
+html[data-lang="wenyan"],
+html[data-lang="luxun"] {
+  --font-ui: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  --font-serif: var(--font-ui);
+  --font-num: "Noto Serif SC", "Georgia", serif;
+}
+html[data-lang="wenyan"] body,
+html[data-lang="luxun"] body {
+  font-family: var(--font-ui);
+  letter-spacing: 0.015em;
+}
+
+/* 设置面板是全屏不透明大面，保留 18px 磨砂会持续重算整页背景；改成实色，滚动不再拖帧。 */
+.settings-shell.glass {
+  background: var(--surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.modal.glass {
+  background: var(--surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* 设置页全屏铺满时，背后的常驻光效反正看不见，直接停掉，别让 GPU 空转。 */
+body:has(.settings-overlay) .ambient,
+body:has(.settings-overlay) .silk-shift {
+  visibility: hidden;
+}
+
+/* UpsideDown：整页连菜单、语言选择器一起上下颠倒；顺序仍是原顺序。 */
+html[data-lang="upside"] body {
+  transform: rotate(180deg);
+  transform-origin: 50% 50%;
+}
+
+html[data-lang="cune"] { --font-ui: "Chapter Cuneiform", "Segoe UI Historic", sans-serif; }
+html[data-lang="ogham"] { --font-ui: "Chapter Ogham", "Segoe UI Historic", sans-serif; }
+html[data-lang="coptic"] { --font-ui: "Chapter Coptic", "Segoe UI Historic", sans-serif; }
+html[data-lang="gothic"] { --font-ui: "Chapter Gothic", "Segoe UI Historic", sans-serif; }
+html[data-lang="deseret"] { --font-ui: "Chapter Deseret", "Segoe UI Historic", sans-serif; }
+html[data-lang="shavian"] { --font-ui: "Chapter Shavian", "Segoe UI Historic", sans-serif; }
+html[data-lang="tifinagh"] { --font-ui: "Chapter Tifinagh", "Ebrima", "Segoe UI Historic", sans-serif; }
+html[data-lang="cherokee"] { --font-ui: "Chapter Cherokee", "Gadugi", "Segoe UI Historic", sans-serif; }
+html[data-lang="nushu"] { --font-ui: "Chapter Nushu", "Noto Sans SC", serif; }
+html[data-lang="hiero"] { --font-ui: "Chapter Hieroglyph", "Segoe UI Historic", sans-serif; }
+html[data-lang="grc"] { --font-ui: "Times New Roman", "Georgia", "Noto Serif SC", serif; }
+
+html[data-lang="cune"] body,
+html[data-lang="ogham"] body,
+html[data-lang="coptic"] body,
+html[data-lang="gothic"] body,
+html[data-lang="deseret"] body,
+html[data-lang="shavian"] body,
+html[data-lang="tifinagh"] body,
+html[data-lang="cherokee"] body,
+html[data-lang="nushu"] body,
+html[data-lang="hiero"] body,
+html[data-lang="grc"] body {
+  font-family: var(--font-ui);
+}
+
+/* 语言选择器本身也跟着字形走；UpsideDown 的整页旋转已覆盖它。 */
+.lang-option-main,
+.lang-trigger-main {
+  font-variant-ligatures: none;
+}
+/* 98 种语言同屏渲染，给屏外选项做 content-visibility，打开下拉不再卡一帧。 */
+.lang-option {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 42px;
+}
+
+/* 设置页三列在窄宽时换行，不再把“特殊标题”挤出卡片。 */
+.set-three {
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+}
+.set-three label,
+.set-three .input {
+  min-width: 0;
+}
+
+@media (max-width: 1120px) {
+  .set-three {
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  }
+}
+@media (max-width: 860px) {
+  .set-three {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 设置页内容永远不横向溢出；长路径、长语言名自动换行。 */
+.settings-scroll {
+  overflow-x: hidden;
+}
+.settings-scroll .set-note,
+.settings-scroll .set-group,
+.settings-scroll .set-section {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

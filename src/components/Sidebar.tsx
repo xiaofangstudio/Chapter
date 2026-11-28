@@ -87,25 +87,53 @@ export function Sidebar(props: Props) {
   };
 
   const chapterMenu = (chId: string, volId: string, x: number, y: number) => {
+    const targets = outline.volumes.filter((v) => v.id !== volId);
     setMenu({
       x,
       y,
       items: [
+        { label: t("打开这一章"), icon: "book", onClick: () => onSelectChapter(chId) },
         { label: t("添加场景"), icon: "plus", onClick: () => onAddScene(chId) },
         { label: t("添加一章"), icon: "plus", onClick: () => onAddChapter(volId) },
         { label: t("重命名"), icon: "edit", onClick: () => onRenameChapter(chId) },
+        { type: "separator" },
+        {
+          label: t("移动到其他卷"),
+          icon: "folder",
+          children: targets.length
+            ? targets.map((v) => ({
+                label: v.title || t("未命名卷"),
+                onClick: () => onMoveChapter(chId, v.id, null),
+              }))
+            : [{ label: t("没有其他卷"), disabled: true }],
+        },
+        { type: "separator" },
         { label: t("删除本章"), icon: "trash", danger: true, onClick: () => onDeleteChapter(chId) },
       ],
     });
   };
 
   const volumeMenu = (volId: string, x: number, y: number) => {
+    const index = outline.volumes.findIndex((v) => v.id === volId);
+    const prev = outline.volumes[index - 1];
+    const next = outline.volumes[index + 1];
     setMenu({
       x,
       y,
       items: [
+        { type: "label", label: t("卷操作") },
         { label: t("添加一章"), icon: "plus", onClick: () => onAddChapter(volId) },
         { label: t("重命名本卷"), icon: "edit", onClick: () => onRenameVolume(volId) },
+        { type: "separator" },
+        {
+          label: t("移动位置"),
+          icon: "grip",
+          children: [
+            { label: t("上移一卷"), disabled: !prev, onClick: () => prev && onMoveVolume(volId, prev.id) },
+            { label: t("下移一卷"), disabled: !next, onClick: () => next && onMoveVolume(volId, next.id) },
+          ],
+        },
+        { type: "separator" },
         { label: t("删除本卷"), icon: "trash", danger: true, onClick: () => onDeleteVolume(volId) },
       ],
     });
@@ -147,7 +175,11 @@ export function Sidebar(props: Props) {
                   const p = readDrag(e);
                   if (!p) return;
                   if (p.kind === "volume") onMoveVolume(p.id, vol.id);
-                  else if (p.kind === "chapter") onMoveChapter(p.id, vol.id, null);
+                  else if (p.kind === "chapter") {
+                    onMoveChapter(p.id, vol.id, null);
+                    // 目标卷自动展开，原卷自动收起，落位后一眼看到新章。
+                    setCollapsed((c) => ({ ...c, [vol.id]: false, [p.parent]: true }));
+                  }
                   clear();
                 }}
                 onContextMenu={(e) => {

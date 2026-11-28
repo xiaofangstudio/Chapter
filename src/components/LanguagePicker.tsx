@@ -13,6 +13,20 @@ interface Props {
 
 const norm = (text: string) => text.toLowerCase().replace(/[\s\-_/·，,。.()（）]/g, "");
 
+/** 倒悬模式的 body 有 180° transform，getBoundingClientRect 会返回视觉镜像坐标；
+ *  这里改成 offset 链，拿回布局坐标，菜单才能贴着触发器打开。 */
+function layoutRect(el: HTMLElement) {
+  let left = 0;
+  let top = 0;
+  let node: HTMLElement | null = el;
+  while (node) {
+    left += node.offsetLeft;
+    top += node.offsetTop;
+    node = node.offsetParent as HTMLElement | null;
+  }
+  return { left, top, right: left + el.offsetWidth, bottom: top + el.offsetHeight, width: el.offsetWidth };
+}
+
 function haystack(item: LanguageOption) {
   return {
     label: norm(item.label),
@@ -63,10 +77,13 @@ export function LanguagePicker({ value, language, onChange }: Props) {
   const measure = useCallback(() => {
     const trigger = triggerRef.current;
     if (!trigger) return;
-    const rect = trigger.getBoundingClientRect();
+    const rect = document.documentElement.dataset.lang === "upside"
+      ? layoutRect(trigger)
+      : trigger.getBoundingClientRect();
     const edge = 12;
     const gap = 8;
-    const width = Math.min(390, Math.max(318, rect.width + 96));
+    const maxWidth = Math.max(240, window.innerWidth - edge * 2);
+    const width = Math.min(390, Math.max(240, Math.min(rect.width + 96, maxWidth)));
     const left = Math.min(Math.max(edge, rect.right - width), window.innerWidth - width - edge);
     const below = window.innerHeight - rect.bottom - edge - gap;
     const above = rect.top - edge - gap;

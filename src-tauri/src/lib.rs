@@ -145,30 +145,9 @@ fn sanitize_name(name: &str) -> String {
 
 // ───────────────────────── 字数 ─────────────────────────
 
-fn is_cjk(c: char) -> bool {
-    matches!(c as u32,
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF |
-        0x3040..=0x30FF | 0xAC00..=0xD7AF)
-}
-
-/// 中文按字计，拉丁按词计，标点与空白不计。
+/// 本章字数：每个 Unicode 字符都算，包含空格、标点与重复标点。
 pub fn count_words(text: &str) -> u64 {
-    let mut count = 0u64;
-    let mut in_word = false;
-    for c in text.chars() {
-        if is_cjk(c) {
-            count += 1;
-            in_word = false;
-        } else if c.is_alphanumeric() {
-            if !in_word {
-                count += 1;
-                in_word = true;
-            }
-        } else {
-            in_word = false;
-        }
-    }
-    count
+    text.chars().count() as u64
 }
 
 /// 中文阅读习惯：估算阅读时间（每分钟 400 字）。
@@ -4881,7 +4860,13 @@ pub fn run() {
             sync::transfer_close,
             sync::sync_manifest,
             sync::export_chapterpack,
-            sync::import_chapterpack
+            sync::export_full_package,
+            sync::import_chapterpack,
+            sync::sync_http_state,
+            sync::sync_http_pair,
+            sync::sync_http_upload,
+            sync::sync_http_import,
+            sync::sync_http_received
         ])
         .run(tauri::generate_context!())
         .expect("Chapter 启动失败");
@@ -4892,11 +4877,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn counts_chinese_and_latin() {
-        assert_eq!(count_words("你好，世界"), 4);
-        assert_eq!(count_words("Hello world"), 2);
-        assert_eq!(count_words("2026 年 11 月"), 4);
-        assert_eq!(count_words("，。！？"), 0);
+    fn counts_every_character_including_spaces_and_punctuation() {
+        assert_eq!(count_words("你好，世界"), 5);
+        assert_eq!(count_words("Hello world"), 11);
+        assert_eq!(count_words("2026 年 11 月"), 11);
+        assert_eq!(count_words("，。！？"), 4);
     }
 
     #[test]

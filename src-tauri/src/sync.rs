@@ -21,7 +21,7 @@ use std::io::{Read, Write};
 use std::net::UdpSocket;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -162,6 +162,7 @@ pub struct TransferSnapshot {
     pub comparison: Option<Comparison>,
     pub progress: TransferProgress,
     pub can_confirm: bool,
+    pub full: bool,
     pub error: Option<String>,
 }
 
@@ -193,6 +194,7 @@ struct TransferSession {
     phone: Mutex<Option<DeviceInfo>>,
     comparison: Mutex<Option<Comparison>>,
     direction: Mutex<String>,
+    full: bool,
     phase: Mutex<String>,
     progress_state: Mutex<ProgressState>,
     bytes_done: Arc<AtomicU64>,
@@ -286,6 +288,7 @@ impl TransferSession {
                 started_at: state.started_at,
             },
             can_confirm: phase == "ready" && self.phone.lock().unwrap().is_some(),
+            full: self.full,
             error,
         }
     }
@@ -833,6 +836,170 @@ fn build_package(session: &TransferSession) -> Result<(PathBuf, u64, usize, usiz
     Ok((temp, size, changed.len(), source.files.len()))
 }
 
+fn library_book_dirs() -> Result<Vec<PathBuf>, String> {
+    let library = load_library();
+    ensure_dir(&library)?;
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&library).map_err(|e| format!("读取书库失败：{e}"))? {
+        let entry = entry.map_err(|e| format!("读取书库条目失败：{e}"))?;
+        let path = entry.path();
+        if path.is_dir() && path.join(BOOK_FILE).is_file() {
+            out.push(path);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// 全量模式：把整座书库连同全站数据打成一台设备的镜像。
+/// 收方会先清空自己的书库，再把 `books/<目录>/...` 原样搬过去。
+fn build_full_package(session: &TransferSession) -> Result<(PathBuf, u64, usize, usize), String> {
+    let books = library_book_dirs()?;
+    if books.is_empty() {
+        return Err("这台上还没有书，整台同步没有内容".into());
+    }
+    let temp = std::env::temp_dir().join(format!("chapter-full-{}.chapterpack", session.token));
+    let file = File::create(&temp).map_err(|e| format!("创建整台同步包失败：{e}"))?;
+    let mut zip = ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut entries = Vec::new();
+    let mut total_files = 0usize;
+    for book in &books {
+        let dir_name = book
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("书库目录名不是 UTF-8")?
+            .to_string();
+        let manifest = build_manifest(Some(book))?;
+        let mut files = 0usize;
+        for rel in collect_sync_paths(book)? {
+            let bytes = read_sync_bytes(book, &rel)?;
+            zip.start_file(format!("books/{dir_name}/{rel}"), options)
+                .map_err(|e| format!("写入整台同步包失败：{e}"))?;
+            zip.write_all(&bytes)
+                .map_err(|e| format!("写入整台同步包失败：{e}"))?;
+            files += 1;
+            total_files += 1;
+        }
+        entries.push(json!({
+            "dir": dir_name,
+            "title": manifest.title,
+            "chapters": manifest.chapter_count,
+            "files": files,
+            "bytes": manifest.total_bytes,
+        }));
+    }
+    let full_manifest = json!({
+        "version": SYNC_VERSION,
+        "kind": "full-library",
+        "generatedAt": now_ms(),
+        "books": entries,
+    });
+    zip.start_file("sync-full.json", options)
+        .map_err(|e| format!("写入整台清单失败：{e}"))?;
+    zip.write_all(serde_json::to_string(&full_manifest).unwrap().as_bytes())
+        .map_err(|e| format!("写入整台清单失败：{e}"))?;
+    if let Some(app_data) = session.app_data.lock().unwrap().clone() {
+        zip.start_file("sync-app.json", options)
+            .map_err(|e| format!("写入全站数据失败：{e}"))?;
+        zip.write_all(app_data.as_bytes())
+            .map_err(|e| format!("写入全站数据失败：{e}"))?;
+    }
+    zip.finish().map_err(|e| format!("收尾整台同步包失败：{e}"))?;
+    let size = fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
+    Ok((temp, size, total_files, total_files))
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    ensure_dir(to)?;
+    for entry in fs::read_dir(from).map_err(|e| format!("读取目录失败：{e}"))? {
+        let entry = entry.map_err(|e| format!("读取目录条目失败：{e}"))?;
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else {
+            fs::copy(&src, &dst).map_err(|e| format!("复制文件失败：{e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_full_package(package: &Path) -> Result<PathBuf, String> {
+    let staging = std::env::temp_dir().join(format!(
+        "chapter-full-apply-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let _ = fs::remove_dir_all(&staging);
+    ensure_dir(&staging)?;
+    let mut archive = ZipArchive::new(File::open(package).map_err(|e| format!("打开整台同步包失败：{e}"))?)
+        .map_err(|e| format!("整台同步包损坏：{e}"))?;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取整台同步包条目失败：{e}"))?;
+        let Some(name) = entry.enclosed_name() else {
+            return Err("整台同步包里有不安全的路径".into());
+        };
+        let rel = name.to_string_lossy().replace('\\', "/");
+        if rel == "sync-full.json" || rel == "sync-app.json" {
+            continue;
+        }
+        if !rel.starts_with("books/") {
+            return Err(format!("整台同步包里有不认识的文件：{rel}"));
+        }
+        let rest = &rel["books/".len()..];
+        if rest.is_empty() || rest.contains("//") {
+            return Err("整台同步包里的书目录无效".into());
+        }
+        for component in Path::new(rest).components() {
+            match component {
+                Component::Normal(_) => {}
+                _ => return Err(format!("整台同步包里有不安全的路径：{rel}")),
+            }
+        }
+        let out_path = staging.join(&rel);
+        if let Some(parent) = out_path.parent() {
+            ensure_dir(parent)?;
+        }
+        let mut bytes = Vec::new();
+        entry
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("读取 {rel} 失败：{e}"))?;
+        fs::write(&out_path, bytes).map_err(|e| format!("写入 {rel} 失败：{e}"))?;
+    }
+    let staged_books = staging.join("books");
+    if !staged_books.is_dir() {
+        let _ = fs::remove_dir_all(&staging);
+        return Err("整台同步包里没有 books/".into());
+    }
+    let library = load_library();
+    ensure_dir(&library)?;
+    for entry in fs::read_dir(&library).map_err(|e| format!("读取旧书库失败：{e}"))? {
+        let entry = entry.map_err(|e| format!("读取旧书库条目失败：{e}"))?;
+        let path = entry.path();
+        if path.is_dir() {
+            fs::remove_dir_all(&path).map_err(|e| format!("清空旧书库失败：{e}"))?;
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+    for entry in fs::read_dir(&staged_books).map_err(|e| format!("读取新书库失败：{e}"))? {
+        let entry = entry.map_err(|e| format!("读取新书库条目失败：{e}"))?;
+        let from = entry.path();
+        let to = library.join(entry.file_name());
+        if from.is_dir() {
+            copy_tree(&from, &to)?;
+            ensure_project(&to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| format!("搬入整台书库失败：{e}"))?;
+        }
+    }
+    let _ = fs::remove_dir_all(&staging);
+    Ok(library)
+}
+
 fn unique_book_dir(library: &Path, title: &str) -> PathBuf {
     let base = sanitize_name(if title.trim().is_empty() { "手机传回的书" } else { title });
     let mut name = format!("{base}.chapter");
@@ -883,6 +1050,70 @@ pub fn export_chapterpack(path: String) -> Result<String, String> {
     ))
 }
 
+/// 手机把整座书库打成 `sync-full.json` 镜像包，接收端会先清空自己的书库。
+#[tauri::command]
+pub fn export_full_package(app_data: Option<String>) -> Result<String, String> {
+    let books = library_book_dirs()?;
+    if books.is_empty() {
+        return Err("这台设备上还没有书".into());
+    }
+    let temp = std::env::temp_dir().join(format!("chapter-phone-full-{}.chapterpack", now_ms()));
+    let file = File::create(&temp).map_err(|e| format!("创建整台同步包失败：{e}"))?;
+    let mut zip = ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut entries = Vec::new();
+    for book in &books {
+        let dir_name = book
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("书库目录名不是 UTF-8")?
+            .to_string();
+        let manifest = build_manifest(Some(book))?;
+        for rel in collect_sync_paths(book)? {
+            let bytes = read_sync_bytes(book, &rel)?;
+            zip.start_file(format!("books/{dir_name}/{rel}"), options)
+                .map_err(|e| format!("写入整台同步包失败：{e}"))?;
+            zip.write_all(&bytes)
+                .map_err(|e| format!("写入整台同步包失败：{e}"))?;
+        }
+        entries.push(json!({
+            "dir": dir_name,
+            "title": manifest.title,
+            "chapters": manifest.chapter_count,
+            "bytes": manifest.total_bytes,
+        }));
+    }
+    let full_manifest = json!({
+        "version": SYNC_VERSION,
+        "kind": "full-library",
+        "generatedAt": now_ms(),
+        "books": entries,
+    });
+    zip.start_file("sync-full.json", options)
+        .map_err(|e| format!("写入整台清单失败：{e}"))?;
+    zip.write_all(serde_json::to_string(&full_manifest).unwrap().as_bytes())
+        .map_err(|e| format!("写入整台清单失败：{e}"))?;
+    if let Some(app_data) = app_data.filter(|text| !text.trim().is_empty()) {
+        if app_data.len() > 2 * 1024 * 1024 {
+            return Err("全站数据超过 2 MB，已拒绝".into());
+        }
+        zip.start_file("sync-app.json", options)
+            .map_err(|e| format!("写入全站数据失败：{e}"))?;
+        zip.write_all(app_data.as_bytes())
+            .map_err(|e| format!("写入全站数据失败：{e}"))?;
+    }
+    zip.finish().map_err(|e| format!("收尾整台同步包失败：{e}"))?;
+    let bytes = fs::read(&temp).map_err(|e| format!("读取整台同步包失败：{e}"))?;
+    let _ = fs::remove_file(&temp);
+    if bytes.len() > 1024 * 1024 * 1024 {
+        return Err("整台书稿超过 1 GB，暂时不能走这一步".into());
+    }
+    Ok(base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        bytes,
+    ))
+}
+
 /// 手机端从浏览器/文件管理器下载了 `.chapterpack`，用 WebView 的 file input
 /// 把字节交给这里落成新书。绕开 Android SAF 的 `content://` 路径问题。
 #[tauri::command]
@@ -911,10 +1142,196 @@ pub fn import_chapterpack(data: String) -> Result<String, String> {
     .to_string())
 }
 
+/* ───────────────────────── 手机端原生 HTTP ───────────────────────── */
+
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+/// 整台镜像可能有几百 MB，20 秒总超时会在大包传完前把连接掐掉。
+/// 这里只限制建连，不在传书稿的过程中计时。
+fn http_transfer_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn http_error(status: u16, body: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        if let Some(text) = value.get("error").and_then(|v| v.as_str()) {
+            return text.to_string();
+        }
+    }
+    let snippet = body.trim();
+    if snippet.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        format!("HTTP {status}：{}", snippet.chars().take(120).collect::<String>())
+    }
+}
+
+async fn http_text(req: reqwest::RequestBuilder) -> Result<String, String> {
+    let res = req
+        .send()
+        .await
+        .map_err(|_| "连不上电脑。确认手机和电脑连着同一个 Wi-Fi，电脑端互传仍开着。".to_string())?;
+    let status = res.status().as_u16();
+    let body = res
+        .text()
+        .await
+        .map_err(|_| "电脑没有返回完整内容，再试一次。".to_string())?;
+    if status >= 400 {
+        return Err(http_error(status, &body));
+    }
+    Ok(body)
+}
+
+/// 手机配对页拉状态走这里：不经过 WebView 的 fetch，跨域、明文和 Private Network 限制都不会再拦。
+#[tauri::command]
+pub async fn sync_http_state(url: String) -> Result<Value, String> {
+    let body = http_text(http_client().get(&url)).await?;
+    serde_json::from_str(&body).map_err(|e| format!("电脑返回的状态不是合法 JSON：{e}"))
+}
+
+#[tauri::command]
+pub async fn sync_http_pair(url: String, body: Value) -> Result<Value, String> {
+    let text = http_text(http_client().post(&url).json(&body)).await?;
+    serde_json::from_str(&text).map_err(|e| format!("电脑返回的配对结果不是合法 JSON：{e}"))
+}
+
+#[tauri::command]
+pub async fn sync_http_upload(url: String, data: String) -> Result<(), String> {
+    let bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        data.trim(),
+    )
+    .map_err(|e| format!("同步包数据损坏：{e}"))?;
+    http_text(
+        http_transfer_client()
+            .post(&url)
+            .header("Content-Type", "application/zip")
+            .body(bytes),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// 直接把电脑上的同步包下到临时文件并落成新书；避免把几十 MB 的包再转成 base64 穿过 WebView。
+/// 流式写盘：整台镜像不再一次性塞进内存，也不会被 20 秒总超时截断。
+#[tauri::command]
+pub async fn sync_http_import(url: String) -> Result<String, String> {
+    let mut res = http_transfer_client()
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("连不上电脑：{e}"))?;
+    let status = res.status().as_u16();
+    if status >= 400 {
+        let body = res.text().await.unwrap_or_default();
+        return Err(http_error(status, &body));
+    }
+    let total = res.content_length().unwrap_or(0);
+    let temp = std::env::temp_dir().join(format!("chapterpack-http-{}.zip", now_ms()));
+    let mut file = fs::File::create(&temp).map_err(|e| format!("创建手机临时包失败：{e}"))?;
+    let mut got = 0u64;
+    loop {
+        match res.chunk().await {
+            Ok(Some(chunk)) => {
+                if got + chunk.len() as u64 > 2 * 1024 * 1024 * 1024 {
+                    drop(file);
+                    let _ = fs::remove_file(&temp);
+                    return Err("整台镜像超过 2GB，手机这边放不下".into());
+                }
+                if let Err(error) = file.write_all(&chunk) {
+                    drop(file);
+                    let _ = fs::remove_file(&temp);
+                    return Err(format!("写入手机临时包失败：{error}"));
+                }
+                got += chunk.len() as u64;
+            }
+            Ok(None) => break,
+            Err(error) => {
+                drop(file);
+                let _ = fs::remove_file(&temp);
+                return Err(format!("接收书稿中断：{error}"));
+            }
+        }
+    }
+    drop(file);
+    if got == 0 {
+        let _ = fs::remove_file(&temp);
+        return Err("电脑发来的同步包是空的".into());
+    }
+    if total > 0 && got < total {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("书稿没收完：{got} / {total} 字节，再传一次"));
+    }
+    let full = ZipArchive::new(File::open(&temp).map_err(|e| format!("打开同步包失败：{e}"))?)
+        .ok()
+        .and_then(|mut z| z.by_name("sync-full.json").ok().map(|_| true))
+        .unwrap_or(false);
+    if !full && got > 256 * 1024 * 1024 {
+        let _ = fs::remove_file(&temp);
+        return Err("同步包超过 256 MB，先确认选中的是不是这本书".into());
+    }
+    let applied = apply_package(None, &temp);
+    let app_data = read_app_data(&temp);
+    let _ = fs::remove_file(&temp);
+    let (dest, _) = applied?;
+    Ok(json!({
+        "path": dest.to_string_lossy(),
+        "appData": app_data,
+        "full": full,
+    })
+    .to_string())
+}
+
+/// 手机落盘结束后回执给电脑：电脑只有收到这条回执才显示“传输完成”。
+#[tauri::command]
+pub async fn sync_http_received(url: String, ok: bool, error: Option<String>) -> Result<(), String> {
+    http_text(
+        http_transfer_client()
+            .post(&url)
+            .json(&json!({ "ok": ok, "error": error })),
+    )
+    .await
+    .map(|_| ())
+}
+
 fn apply_package(
     dest_book: Option<&Path>,
     package: &Path,
 ) -> Result<(PathBuf, SyncManifest), String> {
+    // 整台镜像包是另一种格式：没有单本 book.json，而是 books/<目录>/...
+    let mut probe = ZipArchive::new(File::open(package).map_err(|e| format!("打开同步包失败：{e}"))?)
+        .map_err(|e| format!("同步包损坏：{e}"))?;
+    if probe.by_name("sync-full.json").is_ok() {
+        drop(probe);
+        let library = apply_full_package(package)?;
+        let manifest = SyncManifest {
+            version: SYNC_VERSION,
+            book_id: "library".into(),
+            title: "全部书稿".into(),
+            author: String::new(),
+            updated_at: now_ms(),
+            chapter_count: 0,
+            total_bytes: 0,
+            files: Vec::new(),
+        };
+        return Ok((library, manifest));
+    }
+    drop(probe);
+
     let mut archive = ZipArchive::new(File::open(package).map_err(|e| format!("打开同步包失败：{e}"))?)
         .map_err(|e| format!("同步包损坏：{e}"))?;
     let mut new_book_value: Option<Value> = None;
@@ -1124,12 +1541,17 @@ fn handle_pair(session: &Arc<TransferSession>, mut req: Request) {
         }
     };
     let phone_manifest = device.manifest.clone().unwrap_or_else(empty_manifest);
-    let pc_manifest = session.pc_manifest.lock().unwrap().clone();
-    let comparison = compare_manifests(&pc_manifest, &phone_manifest);
-    *session.direction.lock().unwrap() = comparison.suggested_direction.clone();
-    *session.comparison.lock().unwrap() = Some(comparison);
+    if session.full {
+        *session.comparison.lock().unwrap() = None;
+        *session.phase.lock().unwrap() = "ready".into();
+    } else {
+        let pc_manifest = session.pc_manifest.lock().unwrap().clone();
+        let comparison = compare_manifests(&pc_manifest, &phone_manifest);
+        *session.direction.lock().unwrap() = comparison.suggested_direction.clone();
+        *session.comparison.lock().unwrap() = Some(comparison);
+        *session.phase.lock().unwrap() = "ready".into();
+    }
     *session.phone.lock().unwrap() = Some(device);
-    *session.phase.lock().unwrap() = "ready".into();
     let snapshot = session.snapshot();
     session.emit();
     respond_json(req, 200, serde_json::to_value(snapshot).unwrap_or(Value::Null));
@@ -1170,11 +1592,16 @@ fn handle_manifest(session: &Arc<TransferSession>, mut req: Request) {
         respond_json(req, 409, json!({ "error": "手机还没有绑定" }));
         return;
     }
-    let pc_manifest = session.pc_manifest.lock().unwrap().clone();
-    let comparison = compare_manifests(&pc_manifest, &manifest);
-    *session.direction.lock().unwrap() = comparison.suggested_direction.clone();
-    *session.comparison.lock().unwrap() = Some(comparison);
-    *session.phase.lock().unwrap() = "ready".into();
+    if session.full {
+        *session.comparison.lock().unwrap() = None;
+        *session.phase.lock().unwrap() = "ready".into();
+    } else {
+        let pc_manifest = session.pc_manifest.lock().unwrap().clone();
+        let comparison = compare_manifests(&pc_manifest, &manifest);
+        *session.direction.lock().unwrap() = comparison.suggested_direction.clone();
+        *session.comparison.lock().unwrap() = Some(comparison);
+        *session.phase.lock().unwrap() = "ready".into();
+    }
     let snapshot = session.snapshot();
     session.emit();
     respond_json(req, 200, serde_json::to_value(snapshot).unwrap_or(Value::Null));
@@ -1230,6 +1657,12 @@ fn handle_download(session: &Arc<TransferSession>, req: Request) {
         respond_json(req, 409, json!({ "error": "电脑还没有确认开始传输" }));
         return;
     }
+    let web_mode = req
+        .url()
+        .split('?')
+        .nth(1)
+        .map(|query| query.split('&').any(|part| part == "web=1"))
+        .unwrap_or(false);
     let zip = session.zip_path.lock().unwrap().clone();
     let Some(zip) = zip else {
         respond_json(req, 409, json!({ "error": "同步包还没有准备好" }));
@@ -1252,7 +1685,7 @@ fn handle_download(session: &Arc<TransferSession>, req: Request) {
         .map(|c| c.changed_pc_to_phone)
         .unwrap_or(0);
     *session.progress_state.lock().unwrap() = ProgressState {
-        current_file: "整本书稿".into(),
+        current_file: if session.full { "整台书库".into() } else { "整本书稿".into() },
         files_done: 0,
         files_total,
         started_at: now_ms(),
@@ -1284,16 +1717,74 @@ fn handle_download(session: &Arc<TransferSession>, req: Request) {
     let result = req.respond(response);
     eprintln!("[transfer] download respond done ok={}", result.is_ok());
     let done = session.bytes_done.load(Ordering::SeqCst);
-    {
-        let mut state = session.progress_state.lock().unwrap();
-        state.files_done = state.files_total;
-        state.current_file.clear();
-    }
     if result.is_ok() && done >= total {
-        session.set_phase("done");
+        if web_mode {
+            // 浏览器页面只把包下载到手机文件里，之后由用户手动导入，电脑这边可以直接收尾。
+            {
+                let mut state = session.progress_state.lock().unwrap();
+                state.files_done = state.files_total;
+                state.current_file.clear();
+            }
+            session.set_phase("done");
+        } else {
+            // 原生 App 还在把包写进书库：等手机回执才算完成，不能提前宣布“传完了”。
+            // 极小包可能手机已经回执完了，这里只允许从 transferring 进 applying，绝不覆盖 done。
+            let mut phase = session.phase.lock().unwrap();
+            if phase.as_str() == "transferring" {
+                {
+                    let mut state = session.progress_state.lock().unwrap();
+                    state.files_done = state.files_total;
+                    state.current_file = "等待手机写入书库".into();
+                }
+                *phase = "applying".into();
+                drop(phase);
+                session.emit();
+                let watchdog = session.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(300));
+                    let phase = watchdog.phase.lock().unwrap().clone();
+                    if phase == "applying" {
+                        watchdog.set_error("手机一直没有确认接收；书稿可能没有写进手机书库，请再传一次");
+                    }
+                });
+            }
+        }
     } else {
         session.set_error(format!("下载中断：已发送 {} / {} 字节", done, total));
     }
+}
+
+/// 手机落盘后的回执。只有 ok=true 才把电脑端状态切到 done。
+fn handle_received(session: &Arc<TransferSession>, mut req: Request) {
+    let mut body = String::new();
+    if req.as_reader().read_to_string(&mut body).is_err() {
+        respond_json(req, 400, json!({ "error": "手机回执读不出来" }));
+        return;
+    }
+    let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let phase = session.phase.lock().unwrap().clone();
+    if ok {
+        if phase == "applying" || phase == "transferring" {
+            {
+                let mut state = session.progress_state.lock().unwrap();
+                state.files_done = state.files_total;
+                state.current_file.clear();
+            }
+            session.set_phase("done");
+        }
+        respond_json(req, 200, json!({ "ok": true }));
+        return;
+    }
+    if phase == "applying" || phase == "transferring" {
+        let message = value
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or("手机没有把书稿写进书库");
+        session.set_error(format!("手机接收失败：{message}"));
+    }
+    respond_json(req, 200, json!({ "ok": false }));
 }
 
 fn handle_upload(session: &Arc<TransferSession>, mut req: Request) {
@@ -1372,7 +1863,11 @@ fn handle_upload(session: &Arc<TransferSession>, mut req: Request) {
     }
     session.set_phase("applying");
     let book = session.book_path.lock().unwrap().clone();
-    let applied = apply_package(book.as_deref(), &temp);
+    let applied = if session.full {
+        apply_package(None, &temp)
+    } else {
+        apply_package(book.as_deref(), &temp)
+    };
     let app_data = read_app_data(&temp);
     let _ = fs::remove_file(&temp);
     match applied {
@@ -1387,10 +1882,6 @@ fn handle_upload(session: &Arc<TransferSession>, mut req: Request) {
             }
             session.set_phase("done");
             let path = dest.to_string_lossy().to_string();
-            let _ = session.app.emit(
-                "transfer-applied",
-                json!({ "path": path, "appData": app_data }),
-            );
             respond_json(
                 req,
                 200,
@@ -1398,9 +1889,15 @@ fn handle_upload(session: &Arc<TransferSession>, mut req: Request) {
                     "ok": true,
                     "path": path,
                     "title": session.pc_manifest.lock().unwrap().title,
-                    "appData": app_data
+                    "appData": app_data,
+                    "full": session.full
                 }),
             );
+            // 回执先写回手机，再通知电脑界面关窗；否则界面一关就会停掉服务，
+            // 手机那边只看到连接被切断，以为一台书都没收到。
+            let _ = session
+                .app
+                .emit("transfer-applied", json!({ "path": path, "appData": app_data, "full": session.full }));
         }
         Err(error) => {
             session.set_error(error.clone());
@@ -1452,6 +1949,7 @@ fn handle_request(session: &Arc<TransferSession>, req: Request) {
             ("POST", "manifest") => handle_manifest(session, req),
             ("GET", "download") => handle_download(session, req),
             ("POST", "upload") => handle_upload(session, req),
+            ("POST", "received") => handle_received(session, req),
             _ => respond_json(req, 404, json!({ "error": "没有这个接口" })),
         }
         return;
@@ -1521,7 +2019,7 @@ $("progressCard").classList.toggle("hide",p!=="preparing"&&p!=="transferring"&&p
 if(p==="preparing"||p==="transferring"||p==="applying"){const pr=snapshot.progress;$("bar").style.width=(pr.percent||0).toFixed(1)+"%";$("progText").textContent=(pr.percent||0).toFixed(1)+"% · "+fmtBytes(pr.bytesDone)+" / "+fmtBytes(pr.totalBytes);$("speed").textContent=fmtBytes(pr.speed||0)+"/s";$("progPill").textContent=p==="applying"?"正在落盘":"传输中";const isDownload=snapshot.direction==="pc_to_phone";$("downloadArea").classList.toggle("hide",!isDownload||p!=="transferring");$("uploadArea").classList.toggle("hide",isDownload||p!=="transferring")}
 $("doneCard").classList.toggle("hide",p!=="done");$("errorCard").classList.toggle("hide",p!=="error");if(p==="error")$("errorText").textContent=snapshot.error||"未知错误"
 }
-async function download(){const btn=$("downloadBtn");btn.disabled=true;try{const r=await fetch(base+"/download");if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||"下载失败")}const total=Number(r.headers.get("Content-Length")||0);const reader=r.body.getReader();const chunks=[];let got=0;while(true){const {done,value}=await reader.read();if(done)break;chunks.push(value);got+=value.length;const pct=total?(got/total*100):0;$("bar").style.width=pct.toFixed(1)+"%";$("progText").textContent=pct.toFixed(1)+"% · "+fmtBytes(got)+" / "+fmtBytes(total)}const blob=new Blob(chunks,{type:"application/zip"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="Chapter.chapterpack";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000);$("doneText").textContent="已接收电脑书稿。之后在 Chapter 里导入这个 .chapterpack，会只合并变化的内容。";getState()}catch(e){showError(e.message)}finally{btn.disabled=false}}
+async function download(){const btn=$("downloadBtn");btn.disabled=true;try{const r=await fetch(base+"/download?web=1");if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||"下载失败")}const total=Number(r.headers.get("Content-Length")||0);const reader=r.body.getReader();const chunks=[];let got=0;while(true){const {done,value}=await reader.read();if(done)break;chunks.push(value);got+=value.length;const pct=total?(got/total*100):0;$("bar").style.width=pct.toFixed(1)+"%";$("progText").textContent=pct.toFixed(1)+"% · "+fmtBytes(got)+" / "+fmtBytes(total)}const blob=new Blob(chunks,{type:"application/zip"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="Chapter.chapterpack";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000);$("doneText").textContent="已接收电脑书稿。之后在 Chapter 里导入这个 .chapterpack，会只合并变化的内容。";getState()}catch(e){showError(e.message)}finally{btn.disabled=false}}
 async function upload(){const file=$("fileInput").files[0];if(!file)return showError("先选择一个 .chapterpack 文件");const btn=$("uploadBtn");btn.disabled=true;try{await new Promise((resolve,reject)=>{const xhr=new XMLHttpRequest();xhr.open("POST",base+"/upload");xhr.setRequestHeader("Content-Type","application/zip");xhr.upload.onprogress=e=>{if(e.lengthComputable){const p=e.loaded/e.total*100;$("bar").style.width=p.toFixed(1)+"%";$("progText").textContent=p.toFixed(1)+"% · "+fmtBytes(e.loaded)+" / "+fmtBytes(e.total)}};xhr.onload=()=>{if(xhr.status>=200&&xhr.status<300)resolve();else{let msg="上传失败";try{msg=JSON.parse(xhr.responseText).error||msg}catch(_){}reject(new Error(msg))}};xhr.onerror=()=>reject(new Error("网络中断"));xhr.send(file)});$("doneText").textContent="手机书稿已经写到电脑。可以回到电脑上的 Chapter 打开这本书。";getState()}catch(e){showError(e.message)}finally{btn.disabled=false}}
 function showError(text){$("errorCard").classList.remove("hide");$("errorText").textContent=text}
 $("pairBtn").onclick=pair;$("downloadBtn").onclick=download;$("uploadBtn").onclick=upload;$("refreshBtn").onclick=getState;$("retryBtn").onclick=getState;
@@ -1548,13 +2046,35 @@ pub fn transfer_start(
     app: AppHandle,
     book_path: Option<String>,
     app_data: Option<String>,
+    full: Option<bool>,
 ) -> Result<TransferSnapshot, String> {
     stop_session();
-    let book = book_path
-        .filter(|p| !p.trim().is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir());
-    let manifest = build_manifest(book.as_deref())?;
+    let full = full.unwrap_or(false);
+    if full && library_book_dirs()?.is_empty() {
+        return Err("这台上还没有书，整台同步没有内容".into());
+    }
+    let book = if full {
+        None
+    } else {
+        book_path
+            .filter(|p| !p.trim().is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+    };
+    let manifest = if full {
+        SyncManifest {
+            version: SYNC_VERSION,
+            book_id: "library".into(),
+            title: "全部书稿".into(),
+            author: String::new(),
+            updated_at: now_ms(),
+            chapter_count: 0,
+            total_bytes: 0,
+            files: Vec::new(),
+        }
+    } else {
+        build_manifest(book.as_deref())?
+    };
     let app_data = match app_data {
         Some(text) if !text.trim().is_empty() => {
             if text.len() > 2 * 1024 * 1024 {
@@ -1589,6 +2109,7 @@ pub fn transfer_start(
         phone: Mutex::new(None),
         comparison: Mutex::new(None),
         direction: Mutex::new("pc_to_phone".into()),
+        full,
         phase: Mutex::new("waiting".into()),
         progress_state: Mutex::new(ProgressState::default()),
         bytes_done: Arc::new(AtomicU64::new(0)),
@@ -1651,7 +2172,7 @@ pub fn transfer_direction(direction: String) -> Result<TransferSnapshot, String>
     if phase == "preparing" || phase == "transferring" || phase == "applying" {
         return Err("已经开始传输，不能再改方向".into());
     }
-    if session.comparison.lock().unwrap().is_none() {
+    if session.comparison.lock().unwrap().is_none() && !session.full {
         return Err("手机还没有提供书目，先等绑定完成".into());
     }
     *session.direction.lock().unwrap() = direction;
@@ -1673,50 +2194,64 @@ pub fn transfer_confirm() -> Result<TransferSnapshot, String> {
     if session.phone.lock().unwrap().is_none() {
         return Err("手机还没有绑定".into());
     }
-    let comparison = session
-        .comparison
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or("还没有比较结果")?;
+    let comparison = session.comparison.lock().unwrap().clone();
+    if comparison.is_none() && !session.full {
+        return Err("还没有比较结果".into());
+    }
     let direction = session.direction.lock().unwrap().clone();
-    // 0 项差异也允许继续：电脑 → 手机会打全量包，手机 → 电脑会等待手机上传全量包。
-    *session.progress_state.lock().unwrap() = ProgressState {
-        current_file: "正在准备同步包".into(),
-        files_done: 0,
-        files_total: if direction == "pc_to_phone" {
+    let files_total = if session.full {
+        0
+    } else {
+        let comparison = comparison.as_ref().unwrap();
+        if direction == "pc_to_phone" {
             comparison.changed_pc_to_phone
         } else {
             comparison.changed_phone_to_pc
-        },
+        }
+    };
+    // 0 项差异也允许继续：电脑 → 手机会打全量包，手机 → 电脑会等待手机上传全量包。
+    *session.progress_state.lock().unwrap() = ProgressState {
+        current_file: if session.full { "正在打包整台书库".into() } else { "正在准备同步包".into() },
+        files_done: 0,
+        files_total,
         started_at: 0,
     };
     *session.phase.lock().unwrap() = "preparing".into();
     session.emit();
     if direction == "pc_to_phone" {
         let worker = session.clone();
-        thread::spawn(move || match build_package(&worker) {
-            Ok((path, size, changed, _total)) => {
-                *worker.zip_path.lock().unwrap() = Some(path);
-                worker.total_bytes.store(size, Ordering::SeqCst);
-                worker.bytes_done.store(0, Ordering::SeqCst);
-                {
-                    let mut state = worker.progress_state.lock().unwrap();
-                    state.files_total = changed;
-                    state.current_file = "等待手机接收".into();
+        thread::spawn(move || {
+            let built = if worker.full {
+                build_full_package(&worker)
+            } else {
+                build_package(&worker)
+            };
+            match built {
+                Ok((path, size, changed, _total)) => {
+                    *worker.zip_path.lock().unwrap() = Some(path);
+                    worker.total_bytes.store(size, Ordering::SeqCst);
+                    worker.bytes_done.store(0, Ordering::SeqCst);
+                    {
+                        let mut state = worker.progress_state.lock().unwrap();
+                        state.files_total = changed;
+                        state.current_file = "等待手机接收".into();
+                    }
+                    worker.set_phase("transferring");
                 }
-                worker.set_phase("transferring");
+                Err(error) => worker.set_error(error),
             }
-            Err(error) => worker.set_error(error),
         });
     } else {
         *session.phase.lock().unwrap() = "transferring".into();
-        let phone_bytes = comparison.changed_bytes_phone_to_pc;
+        let phone_bytes = comparison
+            .as_ref()
+            .map(|c| c.changed_bytes_phone_to_pc)
+            .unwrap_or(0);
         session.total_bytes.store(phone_bytes, Ordering::SeqCst);
         session.bytes_done.store(0, Ordering::SeqCst);
         {
             let mut state = session.progress_state.lock().unwrap();
-            state.current_file = "等待手机上传".into();
+            state.current_file = if session.full { "等待手机上传整台书库".into() } else { "等待手机上传".into() };
             state.started_at = now_ms();
         }
         session.emit();

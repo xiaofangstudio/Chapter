@@ -1,13 +1,108 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
 
 export interface MenuItem {
-  label: string;
+  label?: string;
   icon?: IconName;
   danger?: boolean;
-  onClick: () => void;
+  onClick?: () => void;
   disabled?: boolean;
+  shortcut?: string;
+  /** separator 分隔线，label 分组标题，children 二级菜单。 */
+  type?: "separator" | "label";
+  children?: MenuItem[];
+}
+
+function MenuList({
+  items,
+  onClose,
+  minWidth,
+}: {
+  items: MenuItem[];
+  onClose: () => void;
+  minWidth: number;
+}) {
+  const [openSub, setOpenSub] = useState<number | null>(null);
+  const subRef = useRef<HTMLDivElement>(null);
+  const [flip, setFlip] = useState(false);
+
+  useEffect(() => {
+    if (openSub === null) {
+      setFlip(false);
+      return;
+    }
+    const node = subRef.current;
+    if (!node) return;
+    const r = node.getBoundingClientRect();
+    setFlip(r.right > window.innerWidth - 8);
+  }, [openSub]);
+
+  return (
+    <div className="menu-list">
+      {items.map((it, i) => {
+        if (it.type === "separator") return <div key={`sep-${i}`} className="menu-sep" role="separator" />;
+        if (it.type === "label" || (!it.label && it.children)) {
+          return (
+            <div key={`group-${i}`} className="menu-group-label">
+              {it.label}
+            </div>
+          );
+        }
+        const hasChildren = !!it.children?.length;
+        if (it.disabled) {
+          return (
+            <button key={`${it.label}-${i}`} className="menu-item" disabled role="menuitem">
+              {it.icon && <Icon name={it.icon} size={15} />}
+              <span>{it.label}</span>
+              {it.shortcut && <em className="menu-shortcut">{it.shortcut}</em>}
+            </button>
+          );
+        }
+        return (
+          <div
+            className="menu-item-wrap"
+            key={`${it.label}-${i}`}
+            onMouseEnter={() => hasChildren && setOpenSub(i)}
+          >
+            <button
+              className={`menu-item${it.danger ? " danger" : ""}${hasChildren ? " has-sub" : ""}${
+                openSub === i ? " is-open" : ""
+              }`}
+              role="menuitem"
+              aria-haspopup={hasChildren ? "menu" : undefined}
+              aria-expanded={hasChildren ? openSub === i : undefined}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (hasChildren) {
+                  setOpenSub((v) => (v === i ? null : i));
+                  return;
+                }
+                onClose();
+                it.onClick?.();
+              }}
+            >
+              {it.icon && <Icon name={it.icon} size={15} />}
+              <span>{it.label}</span>
+              {it.shortcut && <em className="menu-shortcut">{it.shortcut}</em>}
+              {hasChildren && <Icon name="chevron" size={12} className="menu-sub-caret" />}
+            </button>
+            {hasChildren && openSub === i && (
+              <div
+                ref={subRef}
+                className={`menu menu-sub${flip ? " flip" : ""}`}
+                style={{ minWidth: Math.max(148, minWidth - 20) }}
+                onMouseDown={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.preventDefault()}
+              >
+                <MenuList items={it.children!} onClose={onClose} minWidth={minWidth} />
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 export function ContextMenu({
@@ -15,7 +110,7 @@ export function ContextMenu({
   y,
   items,
   onClose,
-  minWidth = 172,
+  minWidth = 190,
 }: {
   x: number;
   y: number;
@@ -76,10 +171,14 @@ export function ContextMenu({
     const el = ref.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    let left = x;
-    let top = y;
+    const flipped = document.documentElement.dataset.lang === "upside";
+    // 整页 180° 旋转后，鼠标坐标是“视觉坐标”，菜单 left/top 是“布局坐标”。
+    // 两者在倒悬模式下互为镜像，不能直接沿用 clientX/clientY。
+    let left = flipped ? window.innerWidth - x - rect.width : x;
+    let top = flipped ? window.innerHeight - y - rect.height : y;
     if (left + rect.width > window.innerWidth - 12) left = window.innerWidth - rect.width - 12;
-    if (top + rect.height > window.innerHeight - 12) top = y - rect.height - 6;
+    if (top + rect.height > window.innerHeight - 12) top = window.innerHeight - rect.height - 12;
+    if (top < 10) top = 10;
     el.style.left = `${Math.max(10, left)}px`;
     el.style.top = `${Math.max(10, top)}px`;
   }, [x, y]);
@@ -98,6 +197,10 @@ export function ContextMenu({
           e.stopPropagation();
           onClose();
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
       />
       <div
         ref={ref}
@@ -106,25 +209,12 @@ export function ContextMenu({
         aria-label="menu"
         style={{ left: x, top: y, minWidth }}
         onMouseDown={(e) => e.stopPropagation()}
-        onContextMenu={(e) => e.preventDefault()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
       >
-        {items.map((it, i) => (
-          <button
-            key={`${it.label}-${i}`}
-            role="menuitem"
-            className={`menu-item${it.danger ? " danger" : ""}`}
-            disabled={it.disabled}
-            style={it.disabled ? { opacity: 0.4, pointerEvents: "none" } : undefined}
-            onClick={(e) => {
-              e.stopPropagation();
-              onClose();
-              it.onClick();
-            }}
-          >
-            {it.icon && <Icon name={it.icon} size={15} />}
-            <span>{it.label}</span>
-          </button>
-        ))}
+        <MenuList items={items} onClose={onClose} minWidth={minWidth} />
       </div>
     </>,
     document.body,
