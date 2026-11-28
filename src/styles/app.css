@@ -874,7 +874,7 @@ textarea.input {
   overflow: hidden;
   display: grid;
   place-items: center;
-  box-shadow: 0 6px 16px rgba(120, 70, 20, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  box-shadow: 0 6px 16px rgba(32, 27, 22, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
 .book-thumb::before {
@@ -6422,8 +6422,8 @@ html[data-bg="image"] .welcome {
   aspect-ratio: 3 / 4;
   border-radius: var(--r-cover);
   box-shadow:
-    0 22px 46px -18px rgba(95, 58, 20, 0.42),
-    0 3px 10px rgba(95, 58, 20, 0.12);
+    0 22px 46px -18px rgba(32, 27, 22, 0.26),
+    0 3px 10px rgba(32, 27, 22, 0.08);
   transform: translateY(0);
   transition: transform 320ms var(--ease-out);
 }
@@ -8607,10 +8607,9 @@ body:has(.settings-overlay) .spot-glow {
 }
 .book3d.book-simple .bc-face {
   transform: none;
-  box-shadow: 0 10px 24px -16px rgba(48, 29, 12, 0.42);
+  box-shadow: 0 10px 24px -16px rgba(32, 27, 22, 0.28);
 }
-.book3d.book-simple .bc-sheen,
-.book3d.book-simple .bc-edge {
+.book3d.book-simple .bc-sheen {
   display: none;
 }
 .book3d.book-simple .bc-shadow {
@@ -8627,7 +8626,6 @@ body:has(.settings-overlay) .spot-glow {
 .book-focus.is-lite .bc-spine,
 .book-focus.is-lite .bc-pages,
 .book-focus.is-lite .bc-sheen,
-.book-focus.is-lite .bc-edge,
 .book-focus.is-lite .book-stage-floor {
   display: none;
 }
@@ -8636,7 +8634,7 @@ body:has(.settings-overlay) .spot-glow {
 }
 .book-focus.is-lite .bc-face {
   transform: none;
-  box-shadow: 0 8px 18px -14px rgba(48, 29, 12, 0.4);
+  box-shadow: 0 8px 18px -14px rgba(32, 27, 22, 0.24);
 }
 .book-focus.is-lite .bc-shadow {
   display: none;
@@ -8680,8 +8678,8 @@ body:has(.settings-overlay) .spot-glow {
   border-radius: var(--r-cover);
   background: linear-gradient(155deg, var(--cover-a), var(--cover-b));
   box-shadow:
-    0 22px 42px -18px rgba(48, 29, 12, 0.58),
-    0 4px 14px -4px rgba(48, 29, 12, 0.24),
+    0 22px 42px -18px rgba(30, 26, 22, 0.34),
+    0 4px 14px -4px rgba(30, 26, 22, 0.16),
     inset 1px 0 0 rgba(255, 255, 255, 0.16);
   transform: translateZ(calc(var(--book-depth) / 2));
   backface-visibility: hidden;
@@ -8699,16 +8697,6 @@ body:has(.settings-overlay) .spot-glow {
   background:
     linear-gradient(112deg, rgba(255, 255, 255, 0.11) 0%, transparent 22%, transparent 68%, rgba(255, 255, 255, 0.04) 100%),
     linear-gradient(90deg, rgba(255, 255, 255, 0.07), transparent 6%, transparent 94%, rgba(255, 255, 255, 0.03));
-}
-
-.bc-edge {
-  position: absolute;
-  inset: 7px;
-  z-index: 3;
-  border: 1px solid color-mix(in srgb, var(--cover-foil) 38%, transparent);
-  border-radius: 2px;
-  opacity: 0.42;
-  pointer-events: none;
 }
 
 /* 左书脊：真正转 90° 的侧面，不是封面左边贴一条色块。 */
@@ -9316,8 +9304,8 @@ body.stage-live .near-aura {
   position: relative;
   width: clamp(190px, 30vh, 272px);
   box-shadow:
-    0 28px 54px -22px rgba(95, 58, 20, 0.46),
-    0 4px 13px rgba(95, 58, 20, 0.13);
+    0 28px 54px -22px rgba(32, 27, 22, 0.26),
+    0 4px 13px rgba(32, 27, 22, 0.08);
 }
 .workspace-home .wb-cover-frame::before {
   content: "";
@@ -10149,8 +10137,8 @@ body.stage-live .near-aura {
   border-radius: var(--r-cover);
   overflow: hidden;
   box-shadow:
-    0 22px 38px -22px rgba(80, 48, 18, 0.46),
-    0 4px 10px rgba(80, 48, 18, 0.1);
+    0 22px 38px -22px rgba(32, 27, 22, 0.28),
+    0 4px 10px rgba(32, 27, 22, 0.08);
   transition: transform 220ms var(--ease-out);
 }
 .wb-shelf-cover::before {
@@ -13956,6 +13944,17 @@ sup.fn-ref:hover { text-decoration: underline; }
 }
 .wb-mobile-user .user-welcome-line {
   justify-content: center;
+}
+/* 头像关掉后，问候文字回落到内容起点，不再悬在中间假装头像还在。 */
+.user-welcome-no-avatar {
+  justify-content: flex-start;
+  text-align: left;
+}
+.user-welcome-no-avatar .user-welcome-copy {
+  text-align: left;
+}
+.user-welcome-no-avatar .user-welcome-line {
+  justify-content: flex-start;
 }
 .user-welcome-workbench .user-welcome-line strong {
   font-size: 20px;

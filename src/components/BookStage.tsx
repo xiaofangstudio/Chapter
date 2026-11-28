@@ -72,7 +72,6 @@ export const BookObject = memo(function BookObject({
           loading={detail ? "eager" : "lazy"}
         />
         <span className="bc-sheen" aria-hidden="true" />
-        <span className="bc-edge" aria-hidden="true" />
       </div>
       {detail && (
         <>
@@ -349,7 +348,8 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
       }
       const target = targetRef.current;
       const dx = target - posRef.current;
-      velRef.current += dx * 0.1 * dt;
+      // 手指按住时跟手要快，松手后再回到原来的柔和弹簧。
+      velRef.current += dx * (dragRef.current?.active ? 0.27 : 0.1) * dt;
       velRef.current *= Math.pow(0.72, dt);
       posRef.current += velRef.current * dt;
       if (posRef.current < 0) {
@@ -645,6 +645,7 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || entering || closing) return;
+    velRef.current = 0;
     dragRef.current = {
       x: e.clientX,
       startPos: posRef.current,
@@ -665,9 +666,17 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
     if (drag.captured) flowRef.current?.releasePointerCapture?.(drag.pointerId);
     if (drag.moved) {
       suppressClick.current = true;
-      /* 松手时带一点投影：快速甩动会多滑半本到一本，慢拖则吸附到最近一本。 */
-      const projected = posRef.current + (-drag.vx * 72) / 196;
-      targetRef.current = clamp(Math.round(projected), 0, maxPos);
+      /*
+       * 松手后的惯性：以手指真实速度做投影，并允许一次连续滑过 4 本半，
+       * 慢拖仍然只吸最近一本；停顿超过 90ms 再松手不算甩动。
+       */
+      const idle = performance.now() - drag.lastT;
+      const vx = idle > 90 ? 0 : drag.vx * Math.exp(-idle / 140);
+      const glide = clamp((-vx * 260) / 196, -4.5, 4.5);
+      targetRef.current = clamp(Math.round(targetRef.current + glide), 0, maxPos);
+      if (Math.abs(vx) > 0.06) {
+        velRef.current = clamp((-vx * 16.67) / 196, -0.55, 0.55);
+      }
       window.setTimeout(() => {
         suppressClick.current = false;
       }, 240);

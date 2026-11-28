@@ -6487,3 +6487,57 @@ body,
     transform: translateY(0) scale(1);
   }
 }
+
+/* ───────── 1.9.10 手机端收尾：排班按钮、横向误滑、无头像靠位 ───────── */
+@media (max-width: 820px) {
+  /* 自打印顶栏：格式段和导出按钮各占一格，导出不再压到 Word 上。 */
+  .ps-top-actions {
+    grid-template-columns: 132px minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+  }
+
+  .ps-target {
+    width: 132px;
+    min-width: 0;
+    gap: 3px;
+  }
+
+  .ps-target button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 4px;
+  }
+
+  .ps-top-actions > .btn-primary {
+    width: 100%;
+    min-width: 0;
+    padding: 0 10px;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  /* 书架只上下滚，手指左右蹭不会把整页拖走。 */
+  .wb-pane,
+  .wb-shelf {
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-x: contain;
+    touch-action: pan-y;
+  }
+
+  /* 关掉头像后，问候文字从容器左边起排。 */
+  .wb-mobile-user .user-welcome-no-avatar {
+    justify-content: flex-start;
+    text-align: left;
+  }
+
+  .wb-mobile-user .user-welcome-no-avatar .user-welcome-copy {
+    text-align: left;
+  }
+
+  .wb-mobile-user .user-welcome-no-avatar .user-welcome-line {
+    justify-content: flex-start;
+  }
+}

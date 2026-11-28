@@ -4772,6 +4772,21 @@ pub fn run() {
                         let _ = save_library(&root);
                     }
                 }
+                // Android 没有 /tmp；Rust 的 temp_dir() 默认会落到不可写的
+                // /data/local/tmp，互传接收时就会报“创建手机临时包失败”。
+                // 把临时目录指到 App 自己的 cache，所有临时包/导出都走这里。
+                let cache = app
+                    .path()
+                    .cache_dir()
+                    .or_else(|_| app.path().app_data_dir())
+                    .map(|base| base.join("tmp"));
+                if let Ok(tmp) = cache {
+                    if fs::create_dir_all(&tmp).is_ok() {
+                        std::env::set_var("TMPDIR", &tmp);
+                        std::env::set_var("TMP", &tmp);
+                        std::env::set_var("TEMP", &tmp);
+                    }
+                }
             }
             // WebView2 在拖拽放大时会先露出宿主底色；和界面纸色对齐，避免黑边闪一下。
             if let Some(window) = app.get_webview_window("main") {
