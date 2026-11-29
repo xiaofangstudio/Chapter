@@ -23,6 +23,7 @@ interface Props {
   onPickCover: () => void;
   onToggleTheme: () => void;
   onSettings: () => void;
+  onTools?: () => void;
   onAddVolume: () => void;
   onAddChapter?: (volumeId: string) => void;
   onRenameChapter?: (id: string) => void;
@@ -766,6 +767,11 @@ export function BookIntroPage(props: Props) {
             <button onClick={() => { setMoreOpen(false); props.onBookSettings(); }}>
               <Icon name="edit" size={17} />{t("书籍设置")}
             </button>
+            {props.onTools && (
+              <button onClick={() => { setMoreOpen(false); props.onTools?.(); }}>
+                <Icon name="outline" size={17} />{t("创作工具台")}
+              </button>
+            )}
             <button onClick={() => { setMoreOpen(false); props.onMatter(); }}>
               <Icon name="file" size={17} />{t("副文本")}
             </button>

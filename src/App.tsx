@@ -17,6 +17,7 @@ import type {
   Lore,
   LoreEntry,
   LoreKind,
+  LoreRelation,
   MotionMode,
   NumberingRule,
   Outline,
@@ -76,6 +77,7 @@ import { GlobalContextMenu } from "./components/GlobalContextMenu";
 import { Welcome } from "./components/Welcome";
 import { WorkspaceHome } from "./components/WorkspaceHome";
 import { TopBar } from "./components/TopBar";
+import { MobileToolbox, type MobileToolAction } from "./components/MobileToolbox";
 import { Sidebar } from "./components/Sidebar";
 
 declare global {
@@ -209,11 +211,36 @@ function normalizeOutline(raw: unknown): Outline {
 }
 
 function normalizeLore(raw: unknown): Lore {
-  const arr = (raw as { entries?: unknown[] })?.entries;
-  const entries = Array.isArray(arr) ? arr : [];
+  const src = (raw ?? {}) as {
+    entries?: unknown;
+    relations?: unknown;
+    worldMap?: { image?: unknown; pins?: unknown };
+  };
+  const entries = Array.isArray(src.entries) ? src.entries : [];
+  const relations = Array.isArray(src.relations) ? src.relations : [];
+  const pins = Array.isArray(src.worldMap?.pins) ? src.worldMap!.pins : [];
+  const worldMap =
+    src.worldMap && typeof src.worldMap === "object"
+      ? {
+          image: typeof src.worldMap.image === "string" ? src.worldMap.image : undefined,
+          pins: pins
+            .map((p, i) => {
+              const pin = p as Record<string, unknown>;
+              if (!pin || typeof pin !== "object" || !pin.entryId) return null;
+              return {
+                id: (pin.id as string) || `pin_${Date.now()}_${i}`,
+                entryId: pin.entryId as string,
+                x: Number(pin.x) || 0,
+                y: Number(pin.y) || 0,
+                label: (pin.label as string) || "",
+              };
+            })
+            .filter((p): p is NonNullable<typeof p> => !!p),
+        }
+      : undefined;
   return {
     entries: entries.map((e, i) => {
-      const en = e as Record<string, unknown>;
+      const en = (e ?? {}) as Record<string, unknown>;
       const fields = Array.isArray(en.fields) ? en.fields : [];
       return {
         id: (en.id as string) || `e_${Date.now()}_${i}`,
@@ -224,8 +251,27 @@ function normalizeLore(raw: unknown): Lore {
           k: ((f as Record<string, unknown>).k as string) || "",
           v: ((f as Record<string, unknown>).v as string) || "",
         })),
+        ...(typeof en.gx === "number" ? { gx: en.gx } : {}),
+        ...(typeof en.gy === "number" ? { gy: en.gy } : {}),
+        ...(typeof en.color === "string" ? { color: en.color } : {}),
+        ...(typeof en.portrait === "string" ? { portrait: en.portrait } : {}),
+        ...(en.crown ? { crown: true } : {}),
       };
     }),
+    relations: relations
+      .map((r, i) => {
+        const rel = (r ?? {}) as Record<string, unknown>;
+        if (!rel.from || !rel.to) return null;
+        return {
+          id: (rel.id as string) || `rel_${Date.now()}_${i}`,
+          from: rel.from as string,
+          to: rel.to as string,
+          label: (rel.label as string) || "",
+          ...(typeof rel.kind === "string" ? { kind: rel.kind as LoreRelation["kind"] } : {}),
+        };
+      })
+      .filter((r): r is NonNullable<typeof r> => !!r),
+    ...(worldMap ? { worldMap } : {}),
   };
 }
 
@@ -357,7 +403,11 @@ export default function App() {
   const [editorEpoch, setEditorEpoch] = useState(0);
   const [view, setView] = useState<ViewKind>("write");
   const [comicExportSignal, setComicExportSignal] = useState(0);
-  const [loreMode, setLoreMode] = useState<"cards" | "graph" | "map">("cards");
+  const [loreMode, setLoreMode] = useState<"cards" | "graph" | "map" | "mind">("cards");
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [scenesSignal, setScenesSignal] = useState(0);
+  const [storyMapSignal, setStoryMapSignal] = useState(0);
+  const [stageReturnPath, setStageReturnPath] = useState<string | null>(null);
   const [focus, setFocus] = useState(false);
   const [panel, setPanel] = useState(() =>
     typeof window === "undefined" ? true : !window.matchMedia("(max-width: 820px)").matches
@@ -496,6 +546,7 @@ export default function App() {
   const projectHistory = useRef(false);
   const suppressBack = useRef(false);
   const closeBookForBack = useRef<() => void>(() => undefined);
+  const projectOrigin = useRef<"stage" | "minimal" | "workspace">("workspace");
 
   // 手机键盘弹出时，dvh 不会跟着缩；用可视视口高度当真实页面高度。
   useEffect(() => {
@@ -1307,8 +1358,29 @@ export default function App() {
   );
 
   const backToShelf = useCallback(async () => {
+    const closingPath = projectRef.current?.path ?? null;
+    const phone = window.matchMedia("(max-width: 820px)").matches;
+    const origin = projectOrigin.current;
     await saveAll(true);
     undoRef.current = [];
+    setToolsOpen(false);
+    setMobileNav(false);
+    setPanel(false);
+    // 从哪一层进来就回哪一层，不再一律落回 3D 书架。
+    if (phone) {
+      if (origin === "stage") {
+        setHomeMode("workspace");
+        setStageReturnPath(closingPath);
+      } else if (origin === "minimal") {
+        setHomeMode("minimal");
+        setStageReturnPath(null);
+      } else {
+        setHomeMode("workspace");
+        setStageReturnPath(null);
+      }
+    } else {
+      setStageReturnPath(null);
+    }
     setProject(null);
     setActiveId(null);
     setFocus(false);
@@ -1320,8 +1392,22 @@ export default function App() {
     await refreshBooks();
   }, [refreshBooks, saveAll]);
 
+  const backFromBook = useCallback(async () => {
+    if (projectRef.current && !intro) {
+      setToolsOpen(false);
+      setMobileNav(false);
+      setPanel(false);
+      setFocus(false);
+      await saveAll(true);
+      setIntro(true);
+      setView("write");
+      return;
+    }
+    await backToShelf();
+  }, [intro, saveAll, backToShelf]);
+
   closeBookForBack.current = () => {
-    void backToShelf();
+    void backFromBook();
   };
 
   // Android 系统返回统一走这里：每次只关最上面一层。
@@ -1388,6 +1474,10 @@ export default function App() {
         setMetaDialog(false);
         return true;
       }
+      if (toolsOpen) {
+        setToolsOpen(false);
+        return true;
+      }
       if (window.__chapterBackExtra?.()) return true;
       if (panel) {
         setPanel(false);
@@ -1402,12 +1492,7 @@ export default function App() {
         return true;
       }
       if (projectRef.current) {
-        if (!intro) {
-          setIntro(true);
-          setView("write");
-          return true;
-        }
-        void backToShelf();
+        void backFromBook();
         return true;
       }
       return false;
@@ -1415,7 +1500,7 @@ export default function App() {
     return () => {
       delete window.__chapterBack;
     };
-  }, [modal, panel, mobileNav, intro, closeModal, backToShelf, phonePairUrl, scanOpen, transferOpen, printStudio, coverDesignerOpen, coverPickerOpen, coverDraft, loreEdit, sceneEdit, lorePicker, matterDialog, metaDialog, homeMode]);
+  }, [modal, panel, mobileNav, intro, closeModal, backFromBook, phonePairUrl, scanOpen, transferOpen, printStudio, coverDesignerOpen, coverPickerOpen, coverDraft, loreEdit, sceneEdit, lorePicker, matterDialog, metaDialog, homeMode, toolsOpen]);
 
   /** 外部工具（MCP / Git）改过磁盘后，只重读当前工程，不替用户写回任何东西。 */
   const reloadFromDisk = useCallback(async (focusChapter?: string) => {
@@ -1550,7 +1635,7 @@ export default function App() {
 
   /** 切到非写作视图前，先把正文刷进保存队列，避免编辑器卸载时丢最后一段。 */
   const changeView = useCallback(
-    (v: ViewKind, loreInitial: "cards" | "graph" | "map" = "cards") => {
+    (v: ViewKind, loreInitial: "cards" | "graph" | "map" | "mind" = "cards") => {
       if (v !== "write" && view === "write") {
         editorRef.current?.flush();
         void saveAll(true);
@@ -2516,6 +2601,7 @@ export default function App() {
         title: "选择一本 .chapter 工程",
       });
       if (typeof picked !== "string") return;
+      projectOrigin.current = "minimal";
       await openProject(picked);
     } catch (e) {
       toast(`打开失败：${errText(e)}`, { warn: true });
@@ -2638,6 +2724,7 @@ export default function App() {
           };
           await api.saveJson(base.path, "book.json", JSON.stringify(meta));
           setImportState(null);
+          projectOrigin.current = "minimal";
           await openProject(base.path);
           toast(`已导入《${payload.title}》· ${payload.sections.length} 章`, {
             action: { label: "开始写", run: () => setImportState(null) },
@@ -2865,6 +2952,87 @@ export default function App() {
 
   setUiLanguage(language);
 
+  const runToolboxAction = (action: MobileToolAction) => {
+    if (!project) return;
+    setToolsOpen(false);
+    setMobileNav(false);
+    const openView = (next: typeof view, mode?: typeof loreMode) => {
+      setIntro(false);
+      changeView(next, mode);
+    };
+    switch (action) {
+      case "write":
+        openView("write");
+        break;
+      case "outline":
+        openView("outline");
+        break;
+      case "bookOutline":
+        openView("bookOutline");
+        break;
+      case "storyMap":
+        setIntro(false);
+        setStoryMapSignal((n) => n + 1);
+        changeView("bookOutline");
+        break;
+      case "scenes":
+        setIntro(false);
+        setScenesSignal((n) => n + 1);
+        changeView("outline");
+        break;
+      case "info":
+        setIntro(false);
+        setPanel(true);
+        break;
+      case "loreCards":
+        openView("lore", "cards");
+        break;
+      case "graph":
+        openView("lore", "graph");
+        break;
+      case "mind":
+        openView("lore", "mind");
+        break;
+      case "worldMap":
+        openView("lore", "map");
+        break;
+      case "export":
+        void saveAll(true);
+        if (project.meta.kind === "comic") {
+          setIntro(false);
+          setView("write");
+          setModal(null);
+          setComicExportSignal((n) => n + 1);
+        } else {
+          setModal("export");
+        }
+        break;
+      case "versions":
+        openSettings("git");
+        break;
+      case "snapshots":
+        void loadSnapshots(project.path);
+        setModal("snapshots");
+        break;
+      case "cover":
+        openCoverPicker();
+        break;
+      case "matter":
+        setMatterDialog(true);
+        break;
+      case "import":
+        void pickImport("append");
+        break;
+      case "transfer":
+        setTransferBookPath(project.path);
+        setTransferOpen(true);
+        break;
+      case "settings":
+        openSettings();
+        break;
+    }
+  };
+
   const scene: AmbienceScene = project ? (intro ? "intro" : "write") : "shelf";
 
   return (
@@ -2933,6 +3101,7 @@ export default function App() {
             onPickCover={openCoverPicker}
             onToggleTheme={toggleTheme}
             onSettings={() => openSettings()}
+            onTools={() => setToolsOpen(true)}
             onAddVolume={addVolume}
             onAddChapter={addChapter}
             onRenameChapter={renameChapter}
@@ -2961,6 +3130,10 @@ export default function App() {
               }
               setPanel((p) => !p);
             }}
+            onTools={() => {
+              setMobileNav(false);
+              setToolsOpen(true);
+            }}
             onToggleSidebar={() => setMobileNav((v) => !v)}
             onToggleTheme={toggleTheme}
             onSettings={() => openSettings()}
@@ -2984,12 +3157,14 @@ export default function App() {
               setModal("snapshots");
             }}
             onVersions={() => openSettings("git")}
-            onBack={backToShelf}
+            onBack={backFromBook}
             onBookSettings={() => setMetaDialog(true)}
             onMatter={() => setMatterDialog(true)}
             onPickCover={openCoverPicker}
             onDeleteBook={deleteBook}
           />
+
+
 
           <div className="ws-body">
             {mobileNav && (
@@ -3107,6 +3282,7 @@ export default function App() {
                   onMoveScene={(chId, sceneId, toChapterId, beforeId) =>
                     moveScene(chId, sceneId, beforeId, toChapterId)
                   }
+                  scenesSignal={scenesSignal}
                 />
               )}
 
@@ -3119,6 +3295,7 @@ export default function App() {
                   onSave={saveBookOutlineNow}
                   outline={project.outline}
                   onOpenChapter={selectChapter}
+                  storyMapSignal={storyMapSignal}
                 />
               )}
 
@@ -3193,7 +3370,13 @@ export default function App() {
           dailyLog={dailyLog}
           theme={theme}
           profile={profile}
-          onOpen={(b) => openProject(b.path)}
+          onOpen={(b, fromStage) => {
+            projectOrigin.current = fromStage ? "stage" : "workspace";
+            setStageReturnPath(fromStage ? b.path : null);
+            void openProject(b.path);
+          }}
+          initialStagePath={stageReturnPath}
+          onStageOpened={() => setStageReturnPath(null)}
           onRenameBook={(b) => {
             setPrompt({
               title: t("重命名这本书"),
@@ -3248,6 +3431,7 @@ export default function App() {
           }}
           onTransferApplied={(path, appData) => {
             if (appData) applyAppData(appData);
+            projectOrigin.current = "workspace";
             void openProject(path, { skipSave: true });
             void refreshBooks();
           }}
@@ -3265,7 +3449,11 @@ export default function App() {
           theme={theme}
           profile={profile}
           totalWords={books.reduce((n, b) => n + b.words, 0)}
-          onOpen={(b) => openProject(b.path)}
+          onOpen={(b) => {
+            projectOrigin.current = "minimal";
+            setStageReturnPath(null);
+            void openProject(b.path);
+          }}
           onNew={() => setModal("new")}
           onImport={() => void pickImport("new")}
           onImportPackage={() => packageInputRef.current?.click()}
@@ -3319,6 +3507,15 @@ export default function App() {
           onToggleTheme={toggleTheme}
           onSettings={() => openSettings()}
           language={language}
+        />
+      )}
+
+      {project && (
+        <MobileToolbox
+          open={toolsOpen}
+          isComic={project.meta.kind === "comic"}
+          onClose={() => setToolsOpen(false)}
+          onAction={runToolboxAction}
         />
       )}
 
@@ -3614,6 +3811,7 @@ export default function App() {
             project={project}
             target={printStudio}
             initialChapter={activeId ?? undefined}
+            coverSrc={covers[project.path] ?? ""}
             onClose={() => setPrintStudio(null)}
           />
         </Suspense>
@@ -3636,3 +3834,5 @@ function IconShrink() {
     </svg>
   );
 }
+
+

@@ -12,6 +12,7 @@ import { NovelCover } from "./NovelCover";
 import { TransferDialog } from "./TransferDialog";
 import { UserWelcome } from "./UserWelcome";
 import type { LocalProfile } from "../lib/profile";
+import { readPinnedBook, writePinnedBook } from "../lib/bookPin";
 
 interface Props {
   books: BookSummary[];
@@ -21,7 +22,9 @@ interface Props {
   dailyLog: Record<string, number>;
   theme: "light" | "dark";
   profile: LocalProfile;
-  onOpen: (book: BookSummary) => void;
+  onOpen: (book: BookSummary, fromStage?: boolean) => void;
+  initialStagePath?: string | null;
+  onStageOpened?: () => void;
   onRenameBook: (book: BookSummary) => void;
   onDeleteBook: (book: BookSummary) => void;
   onRevealBook: (book: BookSummary) => void;
@@ -46,7 +49,6 @@ interface Props {
 type WbPane = "home" | "shelf" | "stats" | "notes" | "transfer";
 
 const PANE_KEY = "chapter.workspacePane";
-const PIN_KEY = "chapter.pinnedBook";
 const NOTES_KEY = "chapter.workspaceNotes";
 const NOTE_PROMPTS = [
   "一句没说出口的台词",
@@ -71,10 +73,6 @@ function writeStorage(key: string, value: string) {
   } catch {
     /* 存不下就只在本次生效 */
   }
-}
-
-function readPin(): string {
-  return readStorage(PIN_KEY, "");
 }
 
 function readPane(): WbPane {
@@ -170,6 +168,8 @@ export function WorkspaceHome({
   theme,
   profile,
   onOpen,
+  initialStagePath,
+  onStageOpened,
   onRenameBook,
   onDeleteBook,
   onRevealBook,
@@ -206,10 +206,23 @@ export function WorkspaceHome({
   const [cursor, setCursor] = useState({ y: now.getFullYear(), m: now.getMonth() });
   const [clock, setClock] = useState(new Date());
   const [welcome, setWelcome] = useState(pickWelcome);
-  const [pin, setPin] = useState(readPin);
+  const [pin, setPin] = useState(readPinnedBook);
   const [bookMenu, setBookMenu] = useState<{ x: number; y: number; book: BookSummary } | null>(null);
-  const [stageOpen, setStageOpen] = useState(false);
+  const [stageOpen, setStageOpen] = useState(() =>
+    !!initialStagePath && books.some((b) => b.path === initialStagePath),
+  );
   const [stageOrigin, setStageOrigin] = useState<DOMRect | null>(null);
+
+  // 从 3D 书架点进一本书，右滑/返回时应当回到同一层 3D 书架，
+  // 而不是掉回工作台首页。父层把“待返回的书”传进来，这里直接把舞台撑开。
+  useEffect(() => {
+    if (!initialStagePath) return;
+    if (!books.some((b) => b.path === initialStagePath)) return;
+    setStageOrigin(null);
+    setStageOpen(true);
+    onStageOpened?.();
+  }, [initialStagePath, books, onStageOpened]);
+
   const [query, setQuery] = useState("");
   const [shelfFilter, setShelfFilter] = useState<string>("all");
   const [seriesOpen, setSeriesOpen] = useState(false);
@@ -343,6 +356,11 @@ export function WorkspaceHome({
   const bookMenuItems = (book: BookSummary): MenuItem[] => [
     { label: t("打开这本书"), icon: "book", onClick: () => onOpen(book) },
     { label: t("重命名这本书"), icon: "edit", onClick: () => onRenameBook(book) },
+    { label: pin === book.path ? t("取消置顶") : t("置顶这本书"), icon: "pin", onClick: () => {
+      const next = pin === book.path ? "" : book.path;
+      setPin(next);
+      writePinnedBook(next);
+    } },
     { label: t("在文件夹中显示"), icon: "folder", onClick: () => onRevealBook(book) },
     { label: t("移到回收站"), icon: "trash", danger: true, onClick: () => onDeleteBook(book) },
   ];
@@ -576,7 +594,7 @@ export function WorkspaceHome({
     if (!current) return;
     const next = isPinned ? "" : current.path;
     setPin(next);
-    writeStorage(PIN_KEY, next);
+    writePinnedBook(next);
   };
 
   const paneMeta = PANE_META[pane];
@@ -1701,7 +1719,7 @@ which === "transfer" ? (
           onEnter={(book) => {
             setStageOpen(false);
             setStageOrigin(null);
-            onOpen(book);
+            onOpen(book, true);
           }}
         />
       )}

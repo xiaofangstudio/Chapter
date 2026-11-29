@@ -640,11 +640,11 @@ function GitPanel({ projectPath, onReloadProject, onSaveCurrent }: {
 }
 
 function AboutPanel({ language }: { language: UiLanguage }) {
-  const [version, setVersion] = useState("1.9.10");
+  const [version, setVersion] = useState("2.0.01");
   const [copied, setCopied] = useState(false);
   const [treasure, setTreasure] = useState(false);
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => {});
+    getVersion().then((v) => setVersion(v.split(".").length === 3 ? `${v.split(".")[0]}.${v.split(".")[1]}.${v.split(".")[2].padStart(2, "0")}` : v)).catch(() => {});
   }, []);
   const copyQQ = async () => {
     if (await copyText("1079937215")) {
@@ -693,9 +693,9 @@ export function SettingsDialog(props: SettingsDialogProps) {
       ? "appearance"
       : (props.initialSection ?? "appearance"),
   );
-  const [version, setVersion] = useState("1.9.10");
+  const [version, setVersion] = useState("2.0.01");
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => {});
+    getVersion().then((v) => setVersion(v.split(".").length === 3 ? `${v.split(".")[0]}.${v.split(".")[1]}.${v.split(".")[2].padStart(2, "0")}` : v)).catch(() => {});
   }, []);
   const [target, setTarget] = useState(String(props.targetWords ?? 200000));
   const [goal, setGoal] = useState(String(props.dailyGoal ?? 2000));
@@ -1183,3 +1183,4 @@ export function SettingsDialog(props: SettingsDialogProps) {
     </div>
   );
 }
+

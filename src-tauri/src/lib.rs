@@ -363,6 +363,7 @@ fn summarize_book(dir: &Path) -> Option<BookSummary> {
     let title = book.get("title").and_then(|v| v.as_str()).unwrap_or("未命名");
     let author = book.get("author").and_then(|v| v.as_str()).unwrap_or("");
     let words = book.get("wordCount").and_then(|v| v.as_u64()).unwrap_or(0);
+    let mut words = words;
     let updated_at = book
         .get("updatedAt")
         .and_then(|v| v.as_i64())
@@ -393,6 +394,46 @@ fn summarize_book(dir: &Path) -> Option<BookSummary> {
         dir.join(rel).to_string_lossy().to_string()
     });
     let outline = read_json_value(&dir.join(OUTLINE_FILE));
+    // 手机互传或旧工程里 book.json 的 wordCount 可能没写全，书架就会只认识
+    // 某一本有缓存的书。大纲里每章都带真实字数，直接求和兜底，保证第一次
+    // 打开书架就能把所有书统计出来，而不是点一本算一本。
+    let outline_words: u64 = outline
+        .get("volumes")
+        .and_then(|v| v.as_array())
+        .map(|vols| {
+            vols.iter()
+                .map(|v| {
+                    v.get("chapters")
+                        .and_then(|c| c.as_array())
+                        .map(|chs| {
+                            chs.iter()
+                                .map(|ch| ch.get("words").and_then(|w| w.as_u64()).unwrap_or(0))
+                                .sum::<u64>()
+                        })
+                        .unwrap_or(0)
+                })
+                .sum::<u64>()
+        })
+        .unwrap_or(0);
+    if outline_words > words {
+        words = outline_words;
+    }
+    // 大纲也缺字数时（例如旧版导出的工程），按章节正文的非空白字符兜底，
+    // 宁可多读几 KB，也不要让统计页把一本有正文的书当成 0 字。
+    if words == 0 {
+        if let Ok(entries) = fs::read_dir(dir.join("chapters")) {
+            let mut total = 0u64;
+            for entry in entries.flatten() {
+                if entry.path().extension().and_then(|e| e.to_str()) != Some("md") {
+                    continue;
+                }
+                if let Ok(body) = fs::read_to_string(entry.path()) {
+                    total += body.chars().filter(|c| !c.is_whitespace()).count() as u64;
+                }
+            }
+            words = total;
+        }
+    }
     let chapter_count = outline
         .get("volumes")
         .and_then(|v| v.as_array())
@@ -2556,6 +2597,9 @@ struct PrintDoc {
     page_numbers: bool,
     title: String,
     author: String,
+    /// 书封面（data URL）。整本导出时作为第一页，单章导出不带。
+    #[serde(default)]
+    cover: String,
     blocks: Vec<PrintBlock>,
 }
 
@@ -2756,6 +2800,12 @@ fn print_pdf_html(doc: &PrintDoc) -> String {
     };
 
     let mut out = String::new();
+    if !doc.cover.trim().is_empty() {
+        out.push_str(&format!(
+            "<div class=\"page cover-page\"><img src=\"{}\" alt=\"\"></div>",
+            xml_escape(&doc.cover)
+        ));
+    }
     if doc.blank_first {
         out.push_str("<div class=\"page blank\"></div>");
     }
@@ -2821,6 +2871,8 @@ fn print_pdf_html(doc: &PrintDoc) -> String {
          .page {{ position: relative; width: {}mm; height: {}mm; padding: {}mm; overflow: hidden; background: #fff; {} }}\
          .page:last-child {{ break-after: auto; page-break-after: auto; }}\
          .page.blank {{ background: #fff; }}\
+         .cover-page {{ padding: 0; overflow: hidden; }}\
+         .cover-page img {{ display: block; width: 100%; height: 100%; object-fit: cover; }}\
          .title-page {{ display: flex; align-items: center; justify-content: center; text-align: center; }}\
          .tp-inner {{ width: 100%; }}\
          .tp-mark {{ display: block; font-size: 8pt; letter-spacing: .28em; color: #9a938a; margin-bottom: 18mm; }}\
@@ -3073,6 +3125,35 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
     let front_sect = sect_pr(false, None);
     let body_sect = sect_pr(doc.page_numbers, Some(1));
 
+    // 整本导出时封面排在第一页，和 PDF 预览保持一致。
+    if let Some((bytes, ext)) = data_url_bytes(&doc.cover) {
+        pic_id += 1;
+        let rid = format!("rIdImg{}", pic_id);
+        let name = format!("image{}.{}", pic_id, ext);
+        let ctype = if ext == "jpg" { "jpeg" } else { ext.as_str() };
+        rels.push_str(&format!(
+            "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/{}\"/>",
+            rid, name
+        ));
+        media.push((name.clone(), bytes, ctype.to_string()));
+        let mut cx = content_twips * 635.0;
+        let mut cy = cx * 4.0 / 3.0;
+        let max_cy = (ph - margin * 2.0) * 56.6929 * 635.0;
+        if cy > max_cy {
+            cy = max_cy;
+            cx = cy * 3.0 / 4.0;
+        }
+        paras.push_str(&format!(
+            "<w:p><w:pPr><w:jc w:val=\"center\"/><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:docPr id=\"{pid}\" name=\"Cover\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{pid}\" name=\"{name}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+            cx = cx as i64,
+            cy = cy as i64,
+            pid = pic_id,
+            name = name,
+            rid = rid,
+        ));
+        paras.push_str(&page_break_para());
+    }
+
     if doc.blank_first {
         paras.push_str(&section_para(&front_sect));
     }
@@ -3319,6 +3400,49 @@ fn export_book_to_app(path: String, format: String, file_name: String) -> Result
     let name = safe_export_name(&file_name, &format!("book.{format}"));
     let target = dir.join(name);
     export_book(path, format, target.to_string_lossy().to_string())?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MobilePdfJob {
+    html_path: String,
+    dest_path: String,
+    page_width: f64,
+    page_height: f64,
+}
+
+/// Android 没有 Edge/Chrome 命令行，PDF 由系统 WebView 的打印适配器落盘。
+/// 这里只把整本书的打印 HTML 和输出路径准备好，真正的分页写入在 MainActivity 里完成。
+#[tauri::command]
+fn print_prepare_mobile_pdf(doc: PrintDoc, file_name: String) -> Result<MobilePdfJob, String> {
+    let dir = config_dir().join("Exports");
+    ensure_dir(&dir)?;
+    let stamp = now_ms();
+    let html_path = dir.join(format!("print-{stamp}.html"));
+    write_text(&html_path, &print_pdf_html(&doc))?;
+    let dest_path = dir.join(safe_export_name(&file_name, "book.pdf"));
+    let (page_width, page_height) = print_paper_mm(&doc.paper);
+    Ok(MobilePdfJob {
+        html_path: html_path.to_string_lossy().to_string(),
+        dest_path: dest_path.to_string_lossy().to_string(),
+        page_width,
+        page_height,
+    })
+}
+
+/// Android 导出 Word 时不走系统另存为，直接落到 App 导出目录再交给分享面板。
+#[tauri::command]
+fn print_export_to_app(doc: PrintDoc, format: String, file_name: String) -> Result<String, String> {
+    let dir = config_dir().join("Exports");
+    ensure_dir(&dir)?;
+    let fallback = if format == "pdf" { "book.pdf" } else { "book.docx" };
+    let target = dir.join(safe_export_name(&file_name, fallback));
+    match format.as_str() {
+        "pdf" => print_pdf(&doc, &target)?,
+        "word" => print_docx(&doc, &target)?,
+        _ => return Err("不支持的排版导出格式".into()),
+    }
     Ok(target.to_string_lossy().to_string())
 }
 
@@ -4849,6 +4973,8 @@ pub fn run() {
             export_book,
             export_book_to_app,
             print_export,
+            print_prepare_mobile_pdf,
+            print_export_to_app,
             count_text,
             read_import_file,
         read_import_bytes,
@@ -5005,6 +5131,76 @@ mod tests {
     }
 
     #[test]
+    fn print_book_keeps_every_chapter_and_page() {
+        let dir = std::env::temp_dir().join(format!("chapter_print_book_{}", now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut blocks = Vec::new();
+        for c in 0..3 {
+            blocks.push(PrintBlock {
+                kind: "heading".into(),
+                text: format!("第{}章", c + 1),
+                src: String::new(),
+                width: 0.0,
+                height: 0.0,
+                page_break: c > 0,
+            });
+            for p in 0..60 {
+                blocks.push(PrintBlock {
+                    kind: "p".into(),
+                    text: format!(
+                        "第{}章第{}段。{}",
+                        c + 1,
+                        p + 1,
+                        "这是一段用于验证整本书分页的正文，长度足够撑满多行，确保不会被折叠成单页。"
+                            .repeat(2)
+                    ),
+                    src: String::new(),
+                    width: 0.0,
+                    height: 0.0,
+                    page_break: false,
+                });
+            }
+        }
+        let doc = PrintDoc {
+            paper: "A4".into(),
+            margin: "normal".into(),
+            font: "serif".into(),
+            font_size: 11.0,
+            line_height: 1.75,
+            indent: 2.0,
+            chapter_break: true,
+            include_matter: false,
+            blank_first: false,
+            blank_last: false,
+            title_page: true,
+            toc: true,
+            page_numbers: true,
+            title: "整本测试书".into(),
+            author: "小方".into(),
+            cover: String::new(),
+            blocks,
+        };
+        let docx = dir.join("book.docx");
+        print_docx(&doc, &docx).unwrap();
+        let file = File::open(&docx).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut xml = String::new();
+        archive.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+        for c in 1..=3 {
+            assert!(xml.contains(&format!("第{}章", c)), "Word 丢了第{}章", c);
+        }
+        if print_browser().is_some() {
+            let pdf = dir.join("book.pdf");
+            print_pdf(&doc, &pdf).unwrap();
+            assert!(fs::metadata(&pdf).unwrap().len() > 10_000);
+        }
+        eprintln!("PRINT_BOOK_TEST_DIR={}", dir.display());
+        if std::env::var("CHAPTER_KEEP_PRINT").is_err() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn print_outputs_are_valid_files() {
         let dir = std::env::temp_dir().join(format!("chapter_print_test_{}", now_ms()));
         fs::create_dir_all(&dir).unwrap();
@@ -5024,6 +5220,7 @@ mod tests {
             page_numbers: true,
             title: "测试书".into(),
             author: "小方".into(),
+            cover: String::new(),
             blocks: vec![
                 PrintBlock { kind: "title".into(), text: "测试书".into(), src: String::new(), width: 0.0, height: 0.0, page_break: false },
                 PrintBlock { kind: "author".into(), text: "小方".into(), src: String::new(), width: 0.0, height: 0.0, page_break: false },

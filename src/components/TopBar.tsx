@@ -10,12 +10,13 @@ interface Props {
   coverUrl?: string;
   saveState: SaveState;
   view: ViewKind;
-  loreMode: "cards" | "graph" | "map";
+  loreMode: "cards" | "graph" | "map" | "mind";
   panel: boolean;
   theme: "light" | "dark";
   onView: (v: ViewKind) => void;
   onWorldMap: () => void;
   onTogglePanel: () => void;
+  onTools: () => void;
   onToggleSidebar?: () => void;
   onToggleTheme: () => void;
   onSettings: () => void;
@@ -43,6 +44,7 @@ export function TopBar(props: Props) {
     onView,
     onWorldMap,
     onTogglePanel,
+    onTools,
     onToggleSidebar,
     onToggleTheme,
     onSettings,
@@ -73,7 +75,10 @@ export function TopBar(props: Props) {
 
   const items: MenuItem[] = [
     ...(isPhone
-      ? []
+      ? [
+          { label: t("创作工具台"), icon: "outline" as const, onClick: onTools },
+          { label: t("展开信息栏"), icon: "panel" as const, onClick: onTogglePanel },
+        ]
       : [{ label: panel ? t("收起信息栏") : t("展开信息栏"), icon: "panel" as const, onClick: onTogglePanel }]),
     { label: t("偏好设置"), icon: "settings", onClick: onSettings },
     { label: theme === "light" ? t("切到夜幕") : t("切到夕阳"), icon: theme === "light" ? "moon" : "sun", onClick: onToggleTheme },
@@ -83,9 +88,9 @@ export function TopBar(props: Props) {
     { label: t("副文本 · Markdown…"), icon: "file", onClick: onMatter },
     { label: t("导入书稿…"), icon: "download", onClick: onImport },
     { label: t("手机互传…"), icon: "arrow", onClick: onTransfer },
-    ...(isPhone ? [] : [{ label: t("版本与回档"), icon: "clock" as const, onClick: onVersions }]),
+    { label: t("版本与回档"), icon: "clock" as const, onClick: onVersions },
     { label: t("版本历史"), icon: "file", onClick: onSnapshots },
-    { label: t("回到书架"), icon: "book", onClick: onBack },
+    { label: t("回到书籍详情"), icon: "book", onClick: onBack },
     { label: t("移到回收站"), icon: "trash", danger: true, onClick: onDeleteBook },
   ];
 
@@ -95,7 +100,7 @@ export function TopBar(props: Props) {
         <button className="icon-btn topbar-nav-toggle" title={t("目录")} onClick={onToggleSidebar}>
           <Icon name="outline" size={17} />
         </button>
-        <button className="icon-btn topbar-back" title={t("回到书架")} onClick={onBack}>
+        <button className="icon-btn topbar-back" title={t("返回")} onClick={onBack}>
           <Icon name="chevron" size={18} />
         </button>
         <div className="book-chip">
@@ -224,3 +229,4 @@ export function TopBar(props: Props) {
     </header>
   );
 }
+

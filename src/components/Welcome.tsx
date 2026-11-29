@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { BookSummary, UiLanguage } from "../types";
 import { fmtWords, relTime } from "../lib/text";
 import { t } from "../lib/i18n";
@@ -9,6 +9,7 @@ import { Logo } from "./Logo";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { NovelCover } from "./NovelCover";
 import { UserWelcome } from "./UserWelcome";
+import { readPinnedBook, sortBooksWithPin, writePinnedBook } from "../lib/bookPin";
 
 interface Props {
   books: BookSummary[];
@@ -54,6 +55,7 @@ export function Welcome({
   language,
 }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; book: BookSummary } | null>(null);
+  const [pin, setPin] = useState(readPinnedBook);
   const [welcome, setWelcome] = useState(pickWelcome);
   const welcomeText = t(welcome);
   // 问候语后面接的是同一句话；拉丁/西里尔文首字母改小写，避免出现“Bonsoir, Aujourd’hui…”这种断句。
@@ -66,12 +68,21 @@ export function Welcome({
     setWelcome(pickWelcome());
   }, [language]);
 
+  const togglePin = (book: BookSummary) => {
+    const next = pin === book.path ? "" : book.path;
+    setPin(next);
+    writePinnedBook(next);
+  };
+
   const menuItems = (book: BookSummary): MenuItem[] => [
     { label: t("打开这本书"), icon: "book", onClick: () => onOpen(book) },
     { label: t("重命名这本书"), icon: "edit", onClick: () => onRename(book) },
+    { label: pin === book.path ? t("取消置顶") : t("置顶这本书"), icon: "pin", onClick: () => togglePin(book) },
     { label: t("在文件夹中显示"), icon: "folder", onClick: () => onReveal(book) },
     { label: t("移到回收站"), icon: "trash", danger: true, onClick: () => onDelete(book) },
   ];
+
+  const displayBooks = useMemo(() => sortBooksWithPin(books, pin), [books, pin]);
 
   const comicPagesTotal = books.reduce(
     (n, b) => n + (b.kind === "comic" ? b.comicPages ?? 0 : 0),
@@ -182,7 +193,7 @@ export function Welcome({
               </div>
             ) : (
               <div className="shelf-grid stagger">
-                {books.map((b, i) => {
+                {displayBooks.map((b, i) => {
                   const cover = covers[b.path];
                   const pct = b.targetWords > 0 ? Math.min(100, (b.words / b.targetWords) * 100) : 0;
                   return (
@@ -207,6 +218,12 @@ export function Welcome({
                       </div>
                       <div className="book-info">
                         <div className="book-title">{b.title || t("未命名")}</div>
+                        {pin === b.path && (
+                          <div className="book-pin-tag">
+                            <Icon name="pin" size={10} />
+                            {t("置顶")}
+                          </div>
+                        )}
                         <div className="book-author">{b.author || t("佚名")}</div>
                         <div className="book-meta">
                           {b.kind === "comic" ? (

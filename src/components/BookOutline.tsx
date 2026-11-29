@@ -14,6 +14,7 @@ interface Props {
   onSave: () => void;
   outline: Outline;
   onOpenChapter?: (id: string) => void;
+  storyMapSignal?: number;
 }
 
 type Block = {
@@ -44,13 +45,20 @@ function replaceRange(
   return { value: next, caret: start + before.length + selected.length + after.length };
 }
 
-export function BookOutline({ bookPath, meta, chapters, onChange, onSave, outline, onOpenChapter }: Props) {
+export function BookOutline({ bookPath, meta, chapters, onChange, onSave, outline, onOpenChapter, storyMapSignal }: Props) {
   const value = meta.bookOutline ?? "";
   const [preview, setPreview] = useState(false);
   const [mapMode, setMapMode] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const imageRef = useRef<HTMLInputElement>(null);
   const scrollKey = `bookoutline:${bookPath}`;
+
+  useEffect(() => {
+    if (storyMapSignal) {
+      setMapMode(true);
+      setPreview(false);
+    }
+  }, [storyMapSignal]);
 
   // 整书大纲通常很长，翻到一半去写正文，再回来不应该重新从头读。
   useEffect(() => {

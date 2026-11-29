@@ -4,6 +4,9 @@ import { LORE_KINDS } from "../types";
 import { t, tf } from "../lib/i18n";
 import { Icon } from "./Icon";
 import { LoreGraph } from "./LoreGraph";
+import { LoreMindMap } from "./LoreMindMap";
+
+type LoreMode = "cards" | "graph" | "map" | "mind";
 
 interface Props {
   lore: Lore;
@@ -12,12 +15,12 @@ interface Props {
   onDelete: (entry: LoreEntry) => void;
   onInsert: (entry: LoreEntry) => void;
   onSaveLore: (lore: Lore) => void;
-  initialMode?: "cards" | "graph" | "map";
+  initialMode?: LoreMode;
 }
 
 export function LoreView({ lore, onAdd, onEdit, onDelete, onInsert, onSaveLore, initialMode = "cards" }: Props) {
   const [kind, setKind] = useState<LoreKind>("character");
-  const [mode, setMode] = useState<"cards" | "graph" | "map">(initialMode);
+  const [mode, setMode] = useState<LoreMode>(initialMode);
 
   useEffect(() => {
     setMode(initialMode);
@@ -27,16 +30,25 @@ export function LoreView({ lore, onAdd, onEdit, onDelete, onInsert, onSaveLore, 
 
   if (mode !== "cards") {
     const mapMode = mode === "map";
+    const mindMode = mode === "mind";
     return (
       <div className="view-scroll lore-graph-view">
         <div className="view-inner">
           <div className="view-head lore-head">
             <div>
-              <h2>{mapMode ? t("世界观地图") : t("关系图谱")}</h2>
+              <h2>
+                {mapMode
+                  ? t("世界观地图")
+                  : mindMode
+                    ? t("人物思维导图")
+                    : t("关系图谱")}
+              </h2>
               <p>
                 {mapMode
                   ? t("上传一张世界观地图，把地点钉在上面；拖动钉子调整位置，长按删除。")
-                  : t("人物、地点各成一张网；拖动、连线、标色、皇冠和立绘都只保存在这本书里。")}
+                  : mindMode
+                    ? t("每个角色一根主枝，关系是枝上的叶子；点节点直接改设定。")
+                    : t("人物、地点各成一张网；拖动、连线、标色、皇冠和立绘都只保存在这本书里。")}
               </p>
             </div>
             <div className="segmini lore-view-switch">
@@ -44,12 +56,15 @@ export function LoreView({ lore, onAdd, onEdit, onDelete, onInsert, onSaveLore, 
               <button className={mode === "graph" ? "on" : ""} onClick={() => setMode("graph")}>
                 {t("图谱")}
               </button>
+              <button className={mindMode ? "on" : ""} onClick={() => setMode("mind")}>
+                {t("思维导图")}
+              </button>
               <button className={mode === "map" ? "on" : ""} onClick={() => setMode("map")}>
                 {t("世界观地图")}
               </button>
             </div>
           </div>
-          {!mapMode && (
+          {!mapMode && !mindMode && (
             <div className="lore-tabs" style={{ marginBottom: 14 }}>
               {LORE_KINDS.map((k) => (
                 <button
@@ -65,16 +80,25 @@ export function LoreView({ lore, onAdd, onEdit, onDelete, onInsert, onSaveLore, 
               </span>
             </div>
           )}
-          <LoreGraph
-            key={mapMode ? "map" : `graph-${kind}`}
-            lore={lore}
-            kind={mapMode ? "place" : kind}
-            onSave={onSaveLore}
-            onEdit={onEdit}
-            onAdd={() => onAdd(mapMode ? "place" : kind)}
-            onDelete={onDelete}
-            worldOnly={mapMode}
-          />
+          {mindMode ? (
+            <LoreMindMap
+              lore={lore}
+              onEdit={onEdit}
+              onAdd={() => onAdd("character")}
+              onOpenGraph={() => setMode("graph")}
+            />
+          ) : (
+            <LoreGraph
+              key={mapMode ? "map" : `graph-${kind}`}
+              lore={lore}
+              kind={mapMode ? "place" : kind}
+              onSave={onSaveLore}
+              onEdit={onEdit}
+              onAdd={() => onAdd(mapMode ? "place" : kind)}
+              onDelete={onDelete}
+              worldOnly={mapMode}
+            />
+          )}
         </div>
       </div>
     );
@@ -92,6 +116,7 @@ export function LoreView({ lore, onAdd, onEdit, onDelete, onInsert, onSaveLore, 
             <div className="segmini lore-view-switch">
               <button className="on">{t("卡片")}</button>
               <button onClick={() => setMode("graph")}>{t("图谱")}</button>
+              <button onClick={() => setMode("mind")}>{t("思维导图")}</button>
               <button onClick={() => setMode("map")}>{t("世界观地图")}</button>
             </div>
             {entries.length > 0 && (

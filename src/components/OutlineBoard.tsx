@@ -25,6 +25,7 @@ interface Props {
   onAddScene: (chapterId: string) => void;
   onEditScene: (chapterId: string, sceneId: string) => void;
   onMoveScene: (chId: string, sceneId: string, toChapterId: string, beforeId: string | null) => void;
+  scenesSignal?: number;
 }
 
 export function OutlineBoard(props: Props) {
@@ -46,6 +47,7 @@ export function OutlineBoard(props: Props) {
     onAddScene,
     onEditScene,
     onMoveScene,
+    scenesSignal,
   } = props;
   const [sceneMode, setSceneMode] = useState(false);
   const [drag, setDrag] = useState<{ vol: string; id: string } | null>(null);
@@ -54,6 +56,10 @@ export function OutlineBoard(props: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollKey = `outline:${bookPath}`;
+
+  useEffect(() => {
+    if (scenesSignal) setSceneMode(true);
+  }, [scenesSignal]);
 
   // 大纲看得好好的，切去写两行再回来，应当停在刚才那一卷，而不是从头。
   useEffect(() => {
@@ -381,3 +387,4 @@ export function OutlineBoard(props: Props) {
     </div>
   );
 }
+

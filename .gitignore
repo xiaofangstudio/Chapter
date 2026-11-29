@@ -48,3 +48,5 @@ ui.xml
 /final_*.png
 /tmp_*
 /Chapter_*.jpg
+/scripts/fix-*.cjs
+/scripts/apply-welcome.ps1

@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { shareFile } from "@choochmeque/tauri-plugin-sharekit-api";
 import type { Project } from "../types";
-import { api, errText } from "../lib/api";
+import { api, errText, type MobilePdfJob } from "../lib/api";
 import { mdToHtml } from "../lib/text";
 import { t } from "../lib/i18n";
 import { Icon } from "./Icon";
@@ -153,15 +154,62 @@ function safeName(name: string): string {
   return (name || "未命名").replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
 }
 
+const IS_ANDROID_APP =
+  typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+
+/** Android 没有 Edge，PDF 由 MainActivity 里的 WebView 打印适配器写盘；
+ *  这里等原生回调，成功后才把整本 PDF 交给分享面板。 */
+function printPdfOnAndroid(job: MobilePdfJob): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const bridge = (window as unknown as {
+      ChapterAndroid?: {
+        printHtmlToPdf?: (
+          htmlPath: string,
+          destPath: string,
+          width: number,
+          height: number,
+          requestId: string,
+        ) => void;
+      };
+      __chapterPdfDone?: (id: string, ok: boolean, message: string) => void;
+    });
+    if (!bridge.ChapterAndroid?.printHtmlToPdf) {
+      reject(new Error("当前安装包没有内置 PDF 分页引擎，请重新安装最新版"));
+      return;
+    }
+    const id = `pdf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const timer = window.setTimeout(() => {
+      delete bridge.__chapterPdfDone;
+      reject(new Error("PDF 分页超时，请把纸张换成 A5 后重试"));
+    }, 240000);
+    bridge.__chapterPdfDone = (rid, ok, message) => {
+      if (rid !== id) return;
+      window.clearTimeout(timer);
+      delete bridge.__chapterPdfDone;
+      if (ok) resolve();
+      else reject(new Error(message || "PDF 写入失败"));
+    };
+    bridge.ChapterAndroid.printHtmlToPdf(
+      job.htmlPath,
+      job.destPath,
+      job.pageWidth,
+      job.pageHeight,
+      id,
+    );
+  });
+}
+
 export function PrintStudio({
   project,
   target: initialTarget,
   initialChapter,
+  coverSrc,
   onClose,
 }: {
   project: Project;
   target: PrintTarget;
   initialChapter?: string;
+  coverSrc?: string;
   onClose: () => void;
 }) {
   const [target, setTarget] = useState<PrintTarget>(initialTarget);
@@ -180,7 +228,7 @@ export function PrintStudio({
     }
     return 0.82;
   });
-  const [previewScope, setPreviewScope] = useState<"chapter" | "book">("chapter");
+  const [previewScope, setPreviewScope] = useState<"chapter" | "book">("book");
   const [bookLimit, setBookLimit] = useState(12);
   const [images, setImages] = useState<Record<string, PrintImage[]>>({});
   const [chapter, setChapter] = useState(
@@ -277,7 +325,8 @@ export function PrintStudio({
 
   const tocChunks = useMemo(() => {
     const rows = chapters.map((c) => ({ ...c, page: pagination.starts[c.id] ?? 1 }));
-    const per = pagination.tocPerPage;
+    // 目录页跟纸张走：A4 一页能放三十来条，A5 十几条，不再固定 12 行留半页空白。
+    const per = Math.max(8, pagination.tocPerPage - 2);
     const chunks: (typeof rows)[] = [];
     for (let i = 0; i < rows.length; i += per) chunks.push(rows.slice(i, i + per));
     return chunks.length ? chunks : [[]];
@@ -326,10 +375,18 @@ export function PrintStudio({
     }
   };
 
-  const buildBlocks = (): PrintBlock[] => {
+  const buildBlocks = (scope: "chapter" | "book" = previewScope): PrintBlock[] => {
     const out: PrintBlock[] = [];
     out.push({ kind: "title", text: project.meta.title || "未命名" });
     out.push({ kind: "author", text: project.meta.author || "" });
+    if (scope === "chapter" && focused) {
+      out.push({ kind: "heading", text: focused.title });
+      for (const img of images[focused.id] ?? []) {
+        out.push({ kind: "image", src: img.src, width: img.width, height: img.height });
+      }
+      out.push(...mdBlocks(focused.body));
+      return out;
+    }
     if (opts.includeMatter && project.meta.frontMatter?.trim()) {
       out.push({ kind: "heading", text: t("前言") });
       out.push(...mdBlocks(project.meta.frontMatter));
@@ -368,21 +425,52 @@ export function PrintStudio({
     setDone("");
     try {
       const ext = target === "pdf" ? "pdf" : "docx";
+      const scopeLabel = previewScope === "book" ? "整本" : "当前章";
+      const doc = {
+        ...opts,
+        title: project.meta.title || "未命名",
+        author: project.meta.author || "",
+        cover: previewScope === "book" ? (coverSrc ?? "") : "",
+        blocks: buildBlocks(),
+      };
+      const baseName = `${safeName(project.meta.title)}_${scopeLabel}.${ext}`;
+      if (IS_ANDROID_APP) {
+        if (target === "pdf") {
+          setDone(t("正在把整本按页写进 PDF，页数多时会久一点…"));
+          const job = await api.printPrepareMobilePdf(doc, baseName);
+          await printPdfOnAndroid(job);
+          try {
+            await shareFile(`file://${job.destPath}`, {
+              mimeType: "application/pdf",
+              title: baseName,
+            });
+          } catch {
+            /* 分享面板打不开也不影响文件已经写进导出目录 */
+          }
+          setDoneOk(true);
+          setDone(job.destPath);
+        } else {
+          const path = await api.printExportToApp(doc, "word", baseName);
+          try {
+            await shareFile(`file://${path}`, {
+              mimeType:
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              title: baseName,
+            });
+          } catch {
+            /* 同上 */
+          }
+          setDoneOk(true);
+          setDone(path);
+        }
+        return;
+      }
       const dest = await saveDialog({
-        defaultPath: `${safeName(project.meta.title)}.${ext}`,
+        defaultPath: baseName,
         filters: [{ name: target === "pdf" ? "PDF" : "Word", extensions: [ext] }],
       });
       if (!dest) return;
-      await api.printExport(
-        {
-          ...opts,
-          title: project.meta.title || "未命名",
-          author: project.meta.author || "",
-          blocks: buildBlocks(),
-        },
-        dest,
-        target,
-      );
+      await api.printExport(doc, dest, target);
       setDoneOk(true);
       setDone(dest);
     } catch (e) {
@@ -395,25 +483,116 @@ export function PrintStudio({
 
   const pageStyle = {
     width: sheetW,
-    minHeight: ph * scale,
+    height: ph * scale,
     padding: `${padY}px ${padX}px`,
     fontFamily: opts.font === "serif" ? "var(--font-serif)" : "var(--font-sans)",
     fontSize: previewFont,
     lineHeight: opts.lineHeight,
   };
+  const coverPageStyle = {
+    width: sheetW,
+    height: ph * scale,
+    padding: 0,
+  };
+  const estimatedPages =
+    pagination.total +
+    (previewScope === "book" && coverSrc ? 1 : 0) +
+    (previewScope === "book" && opts.blankFirst ? 1 : 0) +
+    (previewScope === "book" && opts.titlePage ? 1 : 0) +
+    (previewScope === "book" && opts.toc ? tocChunks.length : 0) +
+    (previewScope === "book" && opts.includeMatter && project.meta.frontMatter?.trim() ? 1 : 0) +
+    (previewScope === "book" && opts.includeMatter && project.meta.backMatter?.trim() ? 1 : 0) +
+    (previewScope === "book" && opts.blankLast ? 1 : 0);
 
-  const chapterNode = (c: (typeof chapters)[number], withBreak: boolean) => (
+  /* 预览必须和导出一致：一章不是一页，而是按版心高度继续切页。
+     这里用和 Rust 后端同一套行数/每行字数规则切正文，避免预览把整章拉成一页。 */
+  const previewPages = useMemo(() => {
+    type PreviewPage = { key: string; blocks: PrintBlock[]; chapterStart?: boolean };
+    const source = previewScope === "book" ? chapters.slice(0, bookLimit) : focused ? [focused] : [];
+    if (!source.length) return [] as PreviewPage[];
+    // 预览按“屏幕上这张纸”的真实版心算行数：手机 WebView 会把小于 8px
+    // 的字强制撑到 8px，不能再拿毫米/磅数估，否则每页都会多塞几行、底部被裁。
+    const renderedFont = Math.max(1, previewFont);
+    const capacity = Math.max(8, Math.floor((ph * scale - padY * 2) / (renderedFont * opts.lineHeight)));
+    const cpl = Math.max(10, Math.floor((sheetW - padX * 2) / (renderedFont * 1.02)));
+    const pages: PreviewPage[] = [];
+    let cur: PreviewPage = { key: "p0", blocks: [], chapterStart: false };
+    let used = 0;
+    let pageNo = 0;
+    let firstChapter = true;
+    const flush = () => {
+      if (!cur.blocks.length) return;
+      pages.push(cur);
+      pageNo += 1;
+      cur = { key: `p${pageNo}`, blocks: [], chapterStart: false };
+      used = 0;
+    };
+    const nextPage = () => {
+      flush();
+    };
+    const ensure = (lines: number) => {
+      if (used > 0 && used + lines > capacity) nextPage();
+    };
+
+    for (const c of source) {
+      if (opts.chapterBreak && !firstChapter) nextPage();
+      firstChapter = false;
+      const volumeTitle = c.volume && c.volume !== t("正文") ? c.volume : "";
+      if (volumeTitle) {
+        ensure(2.1);
+        cur.blocks.push({ kind: "kicker", text: volumeTitle });
+        used += 1.9;
+      }
+      ensure(4.8);
+      cur.chapterStart = true;
+      cur.blocks.push({ kind: "heading", text: c.title });
+      used += 3.2;
+      for (const img of images[c.id] ?? []) {
+        ensure(7);
+        cur.blocks.push({ kind: "image", src: img.src, width: img.width, height: img.height });
+        used += 7;
+      }
+      for (const b of mdBlocks(c.body)) {
+        if (b.kind === "heading") {
+          ensure(4.2);
+          cur.blocks.push({ kind: "kicker", text: b.text ?? "" });
+          used += 3.4;
+          continue;
+        }
+        let rest = b.text ?? "";
+        while (rest) {
+          if (capacity - used < 2) nextPage();
+          const avail = Math.max(1, Math.floor(capacity - used) - 1);
+          const take = rest.slice(0, Math.max(1, avail * cpl - 2));
+          cur.blocks.push({
+            kind: b.kind === "quote" ? "quote" : "p",
+            text: take,
+          });
+          used += Math.ceil((take.length + 2) / cpl) + 0.45;
+          rest = rest.slice(take.length);
+          if (rest) nextPage();
+        }
+      }
+    }
+    flush();
+    return pages;
+  }, [previewScope, chapters, focused, bookLimit, opts.chapterBreak, opts.lineHeight, images, pagination, ph, scale, padX, padY, sheetW, previewFont]);
+
+  const previewPageNode = (p: { key: string; blocks: PrintBlock[]; chapterStart?: boolean }) => (
     <div
-      key={c.id}
-      className={`ps-page ps-chapter${withBreak && opts.chapterBreak ? " ps-break" : ""}`}
+      key={p.key}
+      className={`ps-page ps-chapter${p.chapterStart && opts.chapterBreak ? " ps-break" : ""}`}
       style={pageStyle}
     >
-      {c.volume && c.volume !== t("正文") && <h3>{c.volume}</h3>}
-      <h2>{c.title}</h2>
-      {(images[c.id] ?? []).map((img) => (
-        <img key={img.id} className="ps-inline-img" src={img.src} alt="" />
-      ))}
-      <div dangerouslySetInnerHTML={{ __html: mdToHtml(c.body) }} />
+      {p.blocks.map((b, i) => {
+        if (b.kind === "heading") return <h2 key={i}>{b.text}</h2>;
+        if (b.kind === "kicker") return <h3 key={i}>{b.text}</h3>;
+        if (b.kind === "image") {
+          return <img key={i} className="ps-inline-img" src={b.src} alt="" />;
+        }
+        if (b.kind === "quote") return <blockquote key={i}>{b.text}</blockquote>;
+        return <p key={i}>{b.text}</p>;
+      })}
     </div>
   );
 
@@ -426,7 +605,10 @@ export function PrintStudio({
         </button>
         <div className="ps-top-title">
           <b>{t("自打印 · 排版工作台")}</b>
-          <em>{project.meta.title || "未命名"} · {chapters.length} {t("章")}</em>
+          <em>
+            {project.meta.title || "未命名"} · {chapters.length} {t("章")} · {t("约")} {estimatedPages}{" "}
+            {t("页")}
+          </em>
         </div>
         <div className="ps-mobile-tabs" role="tablist">
           <button className={mobilePane === "preview" ? "on" : ""} onClick={() => setMobilePane("preview")}>
@@ -447,7 +629,11 @@ export function PrintStudio({
           </div>
           <button className="btn btn-primary btn-sm" onClick={() => void exportNow()} disabled={busy}>
             <Icon name="download" size={14} />
-            {busy ? t("正在排版导出…") : target === "pdf" ? t("导出 PDF") : t("导出 Word")}
+            {busy
+              ? t("正在排版导出…")
+              : `${t(previewScope === "book" ? "导出整本" : "导出当前章")} ${
+                  target === "pdf" ? "PDF" : "Word"
+                }`}
           </button>
         </div>
       </header>
@@ -675,28 +861,35 @@ export function PrintStudio({
           </section>
 
           <section className="ps-sec ps-sec-last">
-            <h3>{t("预览")}</h3>
+            <h3>{t("导出范围")}</h3>
             <div className="ps-scope">
+              <button
+                className={previewScope === "book" ? "on" : ""}
+                onClick={() => setPreviewScope("book")}
+              >
+                {t("整本书")}
+              </button>
               <button
                 className={previewScope === "chapter" ? "on" : ""}
                 onClick={() => setPreviewScope("chapter")}
               >
                 {t("当前章")}
               </button>
-              <button
-                className={previewScope === "book" ? "on" : ""}
-                onClick={() => setPreviewScope("book")}
-              >
-                {t("全书")}
-              </button>
             </div>
             {previewScope === "chapter" && focused && (
-              <p className="ps-hint">{t("当前预览")}：{focused.title}</p>
+              <p className="ps-hint">
+                {t("只导出")}：{focused.title}
+              </p>
             )}
             {previewScope === "book" && (
               <>
                 <p className="ps-hint">
-                  {t("已载入")} {Math.min(bookLimit, chapters.length)} / {chapters.length} {t("章")} · {t("导出时仍是整本")}
+                  {t("将导出整本")} {chapters.length} {t("章")} · {t("约")} {estimatedPages}{" "}
+                  {t("页")}（{t("含封面、书名页、目录和全部章节")}）
+                </p>
+                <p className="ps-hint">
+                  {t("预览先载入")} {Math.min(bookLimit, chapters.length)} / {chapters.length}{" "}
+                  {t("章，导出不会少章")}
                 </p>
                 {bookLimit < chapters.length && (
                   <button
@@ -724,6 +917,11 @@ export function PrintStudio({
           <div className="ps-stack" style={{ width: sheetW }}>
             {previewScope === "book" && (
               <>
+                {coverSrc && (
+                  <div className="ps-page ps-cover-page" style={coverPageStyle}>
+                    <img src={coverSrc} alt="" />
+                  </div>
+                )}
                 {opts.blankFirst && (
                   <div className="ps-page ps-title-page ps-blank-page" style={pageStyle}>
                     <span className="ps-blank-mark">{t("空白页")}</span>
@@ -770,7 +968,7 @@ export function PrintStudio({
                     <div dangerouslySetInnerHTML={{ __html: mdToHtml(project.meta.frontMatter) }} />
                   </div>
                 )}
-                {chapters.slice(0, bookLimit).map((c) => chapterNode(c, true))}
+                {previewPages.map(previewPageNode)}
                 {opts.includeMatter && project.meta.backMatter?.trim() && (
                   <div className="ps-page ps-chapter ps-matter" style={pageStyle}>
                     <h2>{t("后记")}</h2>
@@ -784,7 +982,9 @@ export function PrintStudio({
                 )}
               </>
             )}
-            {previewScope === "chapter" && focused && chapterNode(focused, false)}
+            {previewScope === "chapter" && focused && previewPages.length > 0 ? (
+              previewPages.map(previewPageNode)
+            ) : null}
           </div>
           <p className="ps-stage-hint">
             {previewScope === "chapter"

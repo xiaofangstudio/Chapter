@@ -992,6 +992,21 @@ textarea.input {
   margin-bottom: auto;
 }
 
+.book-pin-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  align-self: flex-start;
+  margin: 1px 0 3px;
+  padding: 2px 7px 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
 .book-meta {
   display: flex;
   align-items: center;
@@ -11159,6 +11174,7 @@ body.stage-live .near-aura {
   background: #fffefb;
   color: #24221e;
   border-radius: 2px;
+  overflow: hidden;
   overflow-wrap: anywhere;
   text-align: justify;
   box-shadow:
@@ -11179,6 +11195,16 @@ body.stage-live .near-aura {
   background:
     repeating-linear-gradient(135deg, rgba(120, 110, 96, 0.035) 0 1px, transparent 1px 9px),
     #fffefb;
+}
+.ps-cover-page {
+  overflow: hidden;
+  background: #fff;
+}
+.ps-cover-page img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .ps-page.ps-blank-page .ps-blank-mark {
   position: absolute;
@@ -11342,7 +11368,18 @@ body.stage-live .near-aura {
   margin: 0 0 0.68em;
   text-indent: 2em;
 }
-.ps-chapter > div h1,
+.ps-chapter > p {
+  margin: 0 0 0.68em;
+  text-indent: 2em;
+  text-align: justify;
+}
+.ps-chapter > blockquote {
+  margin: 0.6em 0;
+  padding-left: 1em;
+  border-left: 2px solid #b9afa2;
+  color: #5e574f;
+  text-indent: 0;
+}.ps-chapter > div h1,
 .ps-chapter > div h2,
 .ps-chapter > div h3 {
   margin: 0.9em 0 0.5em;
@@ -14040,3 +14077,100 @@ sup.fn-ref:hover { text-decoration: underline; }
   margin-top: 14px;
 }
 
+/* ---------- 人物思维导图 ---------- */
+.mindmap-wrap { display: flex; flex-direction: column; gap: 18px; }
+.mindmap-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.mindmap-head h2 { margin: 0 0 4px; font-size: 17px; }
+.mindmap-head p { margin: 0; font-size: 12px; line-height: 1.7; color: var(--text-3); max-width: 46em; }
+.mindmap-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mindmap-canvas { padding: 6px 0 18px; overflow-x: auto; }
+.mindmap-root {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 9px 16px; border-radius: 999px;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 62%, #000));
+  color: #fff; font-weight: 650; box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.mindmap-root small { font-size: 11px; opacity: .82; font-weight: 500; }
+.mindmap-root-dot { width: 7px; height: 7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px rgba(255,255,255,.22); }
+.mindmap-trunk { position: relative; margin-top: 14px; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; }
+.mindmap-trunk::before { content: ""; position: absolute; left: 0; top: 0; bottom: 18px; width: 2px; background: color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 2px; }
+.mindmap-branch {
+  position: relative; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 16px;
+  background: var(--surface); animation: mind-in .34s ease both;
+}
+.mindmap-branch.is-lead { border-color: color-mix(in srgb, var(--accent) 46%, var(--border)); }
+.mindmap-stem { position: absolute; left: -22px; top: 30px; width: 20px; height: 2px; background: color-mix(in srgb, var(--accent) 30%, var(--border)); }
+.mindmap-stem::before { content: ""; position: absolute; left: -3px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+@keyframes mind-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.mindmap-node-row { display: flex; align-items: center; gap: 8px; }
+.mindmap-node {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px;
+  border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; border-radius: 12px;
+}
+.mindmap-node:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.mindmap-avatar {
+  width: 38px; height: 38px; border-radius: 12px; overflow: hidden; flex: none;
+  display: grid; place-items: center; font-size: 15px; font-weight: 700;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface)); color: var(--accent);
+}
+.mindmap-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.mindmap-node-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mindmap-node-name { font-size: 14px; font-weight: 650; display: flex; align-items: center; gap: 5px; }
+.mindmap-crown { color: #d9a441; font-size: 12px; }
+.mindmap-node-meta { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mindmap-node-more { color: var(--text-3); display: grid; place-items: center; }
+.mindmap-fold { flex: none; border: 1px solid var(--border); background: transparent; color: var(--text-3); border-radius: 999px; padding: 3px 9px; font-size: 11px; cursor: pointer; }
+.mindmap-leaves { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; padding-top: 9px; border-top: 1px dashed var(--border); }
+.mindmap-leaf {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 9px;
+  border: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 60%, transparent);
+  color: inherit; font-size: 12px; cursor: pointer; max-width: 100%;
+}
+.mindmap-leaf:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.mindmap-rel { font-size: 10px; line-height: 1.5; padding: 0 5px; border: 1px solid; border-radius: 5px; white-space: nowrap; }
+.mindmap-leaf-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mindmap-leaf-kind { color: var(--text-3); font-size: 10px; white-space: nowrap; }
+.mindmap-leaf-empty { margin-top: 8px; font-size: 11px; color: var(--text-3); display: flex; gap: 6px; align-items: center; }
+.mindmap-leaf-empty .link { border: 0; background: none; color: var(--accent); font-size: 11px; cursor: pointer; padding: 0; }
+.mindmap-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 54px 20px; text-align: center; border: 1px dashed var(--border); border-radius: 20px; }
+.mindmap-empty-mark { width: 58px; height: 58px; border-radius: 16px; display: grid; place-items: center; font-size: 22px; font-weight: 700; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.mindmap-empty h3 { margin: 0; font-size: 15px; }
+.mindmap-empty p { margin: 0; max-width: 34em; font-size: 12px; line-height: 1.7; color: var(--text-3); }
+.mindmap-empty .btn { margin-top: 4px; }
+
+/* ---------- 手机创作工具台 ---------- */
+.tools-overlay { position: fixed; inset: 0; z-index: 1200; background: rgba(22,18,14,.5); display: flex; align-items: flex-end; justify-content: center; animation: tools-fade .22s ease both; contain: layout paint style; }
+@keyframes tools-fade { from { opacity: 0 } to { opacity: 1 } }
+.tools-sheet { width: 100%; max-width: 760px; max-height: 92dvh; display: flex; flex-direction: column; background: var(--surface); border-radius: 26px 26px 0 0; box-shadow: 0 -12px 60px rgba(0,0,0,.28); padding-bottom: env(safe-area-inset-bottom); animation: tools-up .28s cubic-bezier(.2,.9,.2,1) both; will-change: transform, opacity; contain: layout paint; }
+@keyframes tools-up { from { transform: translateY(24px); opacity: .6 } to { transform: none; opacity: 1 } }
+.tools-grip { width: 38px; height: 4px; border-radius: 4px; background: var(--border); margin: 9px auto 0; flex: none; }
+.tools-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 18px 10px; flex: none; }
+.tools-head h2 { margin: 0 0 3px; font-size: 18px; }
+.tools-head p { margin: 0; font-size: 11px; color: var(--text-3); }
+.tools-close { flex: none; }
+.tools-scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 2px 16px 20px; overscroll-behavior: contain; }
+.tools-section { margin-top: 14px; }
+.tools-section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; padding: 0 2px; }
+.tools-section-head h3 { margin: 0; font-size: 12px; font-weight: 650; color: var(--text-2); letter-spacing: .02em; }
+.tools-section-head span { font-size: 10px; color: var(--text-3); }
+.tools-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.tools-card { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border: 1px solid var(--border); border-radius: 14px; background: color-mix(in srgb, var(--surface) 82%, var(--bg)); color: inherit; text-align: left; cursor: pointer; min-width: 0; animation: mind-in .3s ease both; }
+.tools-card:active { transform: scale(.985); }
+.tools-card.primary { border-color: color-mix(in srgb, var(--accent) 44%, var(--border)); background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+.tools-card-icon { width: 34px; height: 34px; border-radius: 10px; flex: none; display: grid; place-items: center; color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); }
+.tools-card-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tools-card-text strong { font-size: 13px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tools-card-text small { font-size: 10px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (min-width: 640px) { .tools-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 520px) {
+  .mindmap-head { flex-direction: column; }
+  .mindmap-actions { width: 100%; }
+  .mindmap-actions .btn { flex: 1; justify-content: center; }
+  .mindmap-trunk { padding-left: 14px; }
+  .mindmap-stem { left: -14px; width: 12px; }
+  .mindmap-leaves { flex-direction: column; align-items: stretch; }
+  .mindmap-leaf { width: 100%; justify-content: flex-start; }
+  .tools-grid { gap: 7px; }
+  .tools-card { padding: 10px; gap: 8px; }
+  .tools-card-icon { width: 30px; height: 30px; }
+}

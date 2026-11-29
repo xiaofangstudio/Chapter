@@ -14,6 +14,13 @@ import type {
 } from "../types";
 import type { ComicPagePayload } from "../comic/types";
 
+export interface MobilePdfJob {
+  htmlPath: string;
+  destPath: string;
+  pageWidth: number;
+  pageHeight: number;
+}
+
 export const api = {
   library: () => invoke<string>("get_library"),
   setLibrary: (dir: string) => invoke<string>("set_library", { dir }),
@@ -103,6 +110,10 @@ export const api = {
     invoke<string>("export_book_to_app", { path, format, fileName }),
   printExport: (doc: unknown, dest: string, format: "pdf" | "word") =>
     invoke<string>("print_export", { doc, dest, format }),
+  printPrepareMobilePdf: (doc: unknown, fileName: string) =>
+    invoke<MobilePdfJob>("print_prepare_mobile_pdf", { doc, fileName }),
+  printExportToApp: (doc: unknown, format: "pdf" | "word", fileName: string) =>
+    invoke<string>("print_export_to_app", { doc, format, fileName }),
   countText: (text: string) => invoke<number>("count_text", { text }),
   readImportFile: (path: string) => invoke<ImportDoc>("read_import_file", { path }),
   readImportBytes: (name: string, format: string, data: string) =>

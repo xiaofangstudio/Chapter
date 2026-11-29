@@ -1178,7 +1178,7 @@ body,
   }
 
   .comic-advanced-menu .comic-adv-grid.compact {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .comic-adv-head button {
@@ -2207,8 +2207,8 @@ body,
   .lore-head h2 { font-size: 28px; }
   .lore-head p { font-size: 13px; }
   .lore-head .view-head-actions { width: 100%; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
-  .lore-view-switch { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); height: 44px; padding: 3px; }
-  .lore-view-switch button { min-height: 36px; font-size: 13px; padding: 0 4px; white-space: nowrap; }
+  .lore-view-switch { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); height: 44px; padding: 3px; }
+  .lore-view-switch button { min-height: 36px; font-size: 12px; padding: 0 4px; white-space: nowrap; }
   .lore-head .btn-primary { width: 100%; min-height: 44px; }
   .lore-tabs { flex-wrap: wrap; row-gap: 8px; margin-bottom: 14px !important; }
   .lore-tabs > span { flex: 1 0 100%; margin-left: 0 !important; }
@@ -3457,7 +3457,7 @@ body,
   }
 
   .lore-view-switch {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     height: 44px;
     padding: 3px;
     border-radius: 12px;
@@ -3732,7 +3732,7 @@ body,
 
   .ps-presets {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
 
@@ -3907,7 +3907,7 @@ body,
   }
 
   .transfer-summary-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
 
@@ -6541,3 +6541,4 @@ body,
     justify-content: flex-start;
   }
 }
+
