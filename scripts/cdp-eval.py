@@ -1,5 +1,6 @@
-import json, websocket, sys
-ws = websocket.create_connection("ws://127.0.0.1:9222/devtools/page/30CC7D742B261BB4BDB33B7D42F316E7", suppress_origin=True)
+import json, urllib.request, websocket, sys
+pages = json.load(urllib.request.urlopen("http://127.0.0.1:9222/json"))
+ws = websocket.create_connection(pages[0]["webSocketDebuggerUrl"], suppress_origin=True)
 expr = sys.argv[1]
 ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"expression": expr, "returnByValue": True, "awaitPromise": True}}))
 while True:

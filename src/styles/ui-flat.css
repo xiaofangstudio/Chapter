@@ -1166,3 +1166,83 @@
     contain: layout style;
   }
 }
+
+/* 手机分卷选择行右上角的新建卷入口：只放一个加号。 */
+.intro-m-add-volume {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text-2);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.intro-m-add-volume:active {
+  background: var(--surface-2);
+}
+
+/* 目录标题右侧的新建卷加号（桌面端）。 */
+.intro-volume-add {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.intro-volume-add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+
+/* 电脑端右下角也放一枚“在本卷新建一章”的浮动笔。 */
+@media (min-width: 821px) {
+  .intro-fab {
+    display: grid;
+    place-items: center;
+    position: fixed;
+    right: 28px;
+    bottom: 28px;
+    z-index: 36;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--on-accent);
+    box-shadow: 0 12px 28px color-mix(in srgb, var(--accent) 32%, transparent);
+    transition: transform 140ms var(--ease-out), filter 140ms ease;
+  }
+
+  .intro-fab:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.04);
+  }
+
+  .intro-fab:active {
+    transform: scale(0.94);
+  }
+
+  .intro-fab:disabled {
+    opacity: 0.4;
+    box-shadow: none;
+    cursor: default;
+  }
+}
+
+[dir="rtl"] .intro-fab {
+  right: auto;
+  left: 28px;
+}

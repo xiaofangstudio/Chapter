@@ -68,6 +68,11 @@ export function BookIntroPage(props: Props) {
   const [mobileTab, setMobileTab] = useState<"chapters" | "info">("chapters");
   // 手机默认只看当前所在的那一卷；分卷面板不再把全部卷和章节数堆在一个原生下拉里。
   const [mobileVolume, setMobileVolume] = useState<string>(volumeOfActive ?? outline.volumes[0]?.id ?? "");
+  const phoneView = typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches;
+  // 右下角浮动笔：在当前选中的卷里新建一章。桌面端跟随当前打开的章节所在卷。
+  const fabVolumeId = phoneView
+    ? mobileVolume || volumeOfActive || outline.volumes[0]?.id || null
+    : volumeOfActive || outline.volumes[0]?.id || null;
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -429,6 +434,15 @@ export function BookIntroPage(props: Props) {
                   <button className="intro-m-sort" onClick={() => setSortDesc((v) => !v)}>
                     {sortDesc ? t("倒序") : t("正序")}
                   </button>
+                  <button
+                    type="button"
+                    className="intro-m-add-volume"
+                    title={t("新建一卷")}
+                    aria-label={t("新建一卷")}
+                    onClick={props.onAddVolume}
+                  >
+                    <Icon name="plus" size={16} />
+                  </button>
                 </div>
               </div>
 
@@ -453,14 +467,13 @@ export function BookIntroPage(props: Props) {
                 {mobileRows.length === 0 ? (
                   <div className="intro-m-empty">
                     <b>{q ? t("没有匹配的章节") : t("这一卷还是空的")}</b>
-                    <span>{q ? t("换个关键词试试。") : t("去写作页新建一章。")}</span>
-                    <button
-                      className="btn btn-primary btn-sm"
-                      onClick={() => props.onAddChapter?.(mobileVolume || outline.volumes[0]?.id || "")}
-                    >
-                      <Icon name="plus" size={14} />
-                      {t("新建一章")}
-                    </button>
+                    <span>
+                      {q
+                        ? t("换个关键词试试。")
+                        : comic
+                          ? t("点右下角，在本卷新建一话。")
+                          : t("点右下角，在本卷新建一章。")}
+                    </span>
                   </div>
                 ) : (
                   mobileRows.map((row) => (
@@ -486,10 +499,6 @@ export function BookIntroPage(props: Props) {
                   ))
                 )}
               </div>
-              <button className="intro-m-add" onClick={props.onAddVolume}>
-                <Icon name="plus" size={15} />
-                {t("新建一卷")}
-              </button>
             </>
           ) : (
             <div className="intro-m-info">
@@ -522,10 +531,12 @@ export function BookIntroPage(props: Props) {
 
         <button
           className="intro-fab"
-          disabled={!resumeId}
-          title={comic ? t("继续画") : t("继续写")}
-          aria-label={comic ? t("继续画") : t("继续写")}
-          onClick={() => resumeId && props.onSelectChapter(resumeId)}
+          disabled={!fabVolumeId || !props.onAddChapter}
+          title={comic ? t("在本卷新建一话") : t("在本卷新建一章")}
+          aria-label={comic ? t("在本卷新建一话") : t("在本卷新建一章")}
+          onClick={() => {
+            if (fabVolumeId) props.onAddChapter?.(fabVolumeId);
+          }}
         >
           <Icon name={comic ? "image" : "edit"} size={22} />
         </button>
@@ -536,9 +547,13 @@ export function BookIntroPage(props: Props) {
               <h2>{t("目录")}</h2>
               <p>{t("展开一卷，只看见这一卷的章节。")}</p>
             </div>
-            <button className="btn btn-ghost btn-sm" onClick={props.onAddVolume}>
-              <Icon name="plus" size={14} />
-              {t("新建一卷")}
+            <button
+              className="intro-volume-add"
+              title={t("新建一卷")}
+              aria-label={t("新建一卷")}
+              onClick={props.onAddVolume}
+            >
+              <Icon name="plus" size={17} />
             </button>
           </div>
 

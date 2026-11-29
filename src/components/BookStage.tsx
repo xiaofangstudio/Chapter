@@ -775,6 +775,92 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
   }, [closing, focused, onEnter]);
   enterRef.current = enter;
 
+  /* 手机端不再使用 3D Cover Flow：整页改成平面书架，封面、封面卡和文字
+     全部保持 2D，不做透视与倾斜；点选中卡再点一次即可进入。 */
+  const phone = typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches;
+  if (phone) {
+    const openBook = (index: number) => {
+      if (enteringRef.current || closing) return;
+      if (index !== focusRef.current) {
+        setFocus(index);
+        focusRef.current = index;
+        return;
+      }
+      enteringRef.current = true;
+      setEntering(true);
+      window.setTimeout(() => onEnter(books[index]), 240);
+    };
+    return (
+      <div
+        ref={stageRef}
+        className={`book-focus is-phone${entering ? " entering" : ""}${closing ? " closing" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("书架")}
+      >
+        <div className="book-focus-top">
+          <div className="book-focus-brand">
+            <span>{t("书架")}</span>
+            <em>
+              {books.length} {t("本")}
+            </em>
+          </div>
+          <button className="icon-btn" onClick={requestClose} title={t("返回工作台")}>
+            <Icon name="close" size={17} />
+          </button>
+        </div>
+
+        <div className="book2d-scroll">
+          <div className={`book2d-grid${books.length === 1 ? " is-single" : ""}`}>
+            {books.map((b, i) => (
+              <button
+                key={b.path}
+                type="button"
+                className={`book2d-card${i === focus ? " is-focus" : ""}`}
+                style={{ animationDelay: `${Math.min(i, 10) * 24}ms` }}
+                onClick={() => openBook(i)}
+              >
+                <span className="book2d-cover">
+                  <NovelCover
+                    title={b.title}
+                    author={b.author}
+                    coverUrl={coverFor(b, covers)}
+                    template={b.coverStyle}
+                    loading={i < 6 ? "eager" : "lazy"}
+                  />
+                </span>
+                <span className="book2d-title">{b.title}</span>
+                <span className="book2d-meta">
+                  {b.kind === "comic"
+                    ? `${b.chapterCount} ${t("话")} · ${b.comicPages ?? 0} ${t("页")}`
+                    : `${b.chapterCount} ${t("章")} · ${fmtWords(b.words)} ${t("字")}`}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {focused && (
+          <div className="book2d-detail">
+            <div className="book2d-detail-text">
+              <strong>{focused.title}</strong>
+              <span>
+                {focused.author || t("佚名")} ·{" "}
+                {focused.kind === "comic"
+                  ? `${focused.chapterCount} ${t("话")} · ${focused.comicPages ?? 0} ${t("页")}`
+                  : `${focused.chapterCount} ${t("章")} · ${fmtWords(focused.words)} ${t("字")}`}
+              </span>
+            </div>
+            <button className="btn btn-primary book2d-enter" onClick={() => openBook(focus)} disabled={entering}>
+              {t("进入这本书")}
+              <Icon name="arrow" size={14} />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       ref={stageRef}

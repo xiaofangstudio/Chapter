@@ -1791,7 +1791,7 @@ export default function App() {
     const fallback = `第${p.outline.volumes.length + 1}卷`;
     setPrompt({
       title: "新建一卷",
-      subtitle: "先给这一卷起个名字，再开始往里放章节。",
+      subtitle: `将新建第 ${p.outline.volumes.length + 1} 卷，给这一卷起个名字；之后还可以重命名。`,
       label: "卷名",
       value: "",
       placeholder: fallback,

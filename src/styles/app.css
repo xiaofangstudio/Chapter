@@ -901,7 +901,7 @@ textarea.input {
   font-family: var(--font-serif);
   font-size: 26px;
   color: rgba(255, 255, 255, 0.94);
-  text-shadow: 0 1px 3px rgba(80, 40, 10, 0.2);
+  text-shadow: none;
 }
 
 .book-thumb img {
@@ -921,7 +921,7 @@ textarea.input {
   gap: 5px;
   padding: 14px 9px 10px 12px;
   color: rgba(255, 251, 242, 0.96);
-  text-shadow: 0 1px 4px rgba(50, 26, 8, 0.32);
+  text-shadow: none;
   pointer-events: none;
 }
 .mini-cover::before {
@@ -5797,7 +5797,7 @@ html[data-bg="image"] .welcome {
   font-size: 78px;
   font-weight: 500;
   letter-spacing: 2px;
-  text-shadow: 0 4px 18px rgba(80, 40, 10, 0.18);
+  text-shadow: none;
 }
 .intro-cover::after {
   content: "";
@@ -7025,7 +7025,7 @@ html[data-bg="image"] .welcome {
   line-height: 1.12;
   letter-spacing: 0.06em;
   text-align: center;
-  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.24);
+  text-shadow: none;
 }
 .book-art-title span {
   display: block;
@@ -7137,7 +7137,7 @@ html[data-bg="image"] .welcome {
   line-height: 1.08;
   letter-spacing: 0.055em;
   text-align: center;
-  text-shadow: 0 1px 0 rgba(40, 20, 8, 0.22);
+  text-shadow: none;
 }
 
 .novel-cover-title.cjk {
@@ -7471,7 +7471,7 @@ html[data-bg="image"] .welcome {
   font-size: 25px;
   font-weight: 500;
   letter-spacing: 0.04em;
-  text-shadow: 0 2px 20px color-mix(in srgb, var(--surface) 72%, transparent);
+  text-shadow: none;
 }
 .book-focus-info p {
   margin: 5px 0 0;
@@ -8579,7 +8579,7 @@ body:has(.settings-overlay) .spot-glow {
 .cover-style-forest .novel-cover-title,
 .cover-style-wave .novel-cover-title,
 .cover-style-rouge .novel-cover-title {
-  text-shadow: 0 1px 10cqw rgba(0, 0, 0, 0.22);
+  text-shadow: none;
 }
 
 /* 标题不要压到右侧竖排作者 */
@@ -8751,7 +8751,7 @@ body:has(.settings-overlay) .spot-glow {
   font-weight: 500;
   letter-spacing: 0.1em;
   line-height: 1.2;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.42);
+  text-shadow: none;
   white-space: nowrap;
 }
 
@@ -12330,7 +12330,7 @@ body.stage-live .near-aura {
   color: #c79a4a;
   font-size: 17px;
   line-height: 1;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+  text-shadow: none;
 }
 .lore-node-avatar {
   width: 42px;
@@ -13904,7 +13904,7 @@ sup.fn-ref:hover { text-decoration: underline; }
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.04em;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  text-shadow: none;
 }
 .user-welcome {
   display: flex;
@@ -14173,4 +14173,173 @@ sup.fn-ref:hover { text-decoration: underline; }
   .tools-grid { gap: 7px; }
   .tools-card { padding: 10px; gap: 8px; }
   .tools-card-icon { width: 30px; height: 30px; }
+}
+
+/* ───────── 手机端 2D 书架 ───────── */
+
+/* 手机端不再用 3D Cover Flow。封面一律平面卡片，圆角与加载态一致；
+   桌面端 3D 舞台保留，只把圆角调软，不再出现近乎直角的封面。 */
+.book-focus {
+  --r-cover: 14px;
+}
+
+.book-focus.is-phone {
+  --r-cover: 16px;
+  background:
+    radial-gradient(58% 44% at 50% 18%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%),
+    var(--bg);
+}
+
+.book-focus.is-phone .book-focus-top {
+  height: 62px;
+  padding: 0 16px 0 20px;
+  gap: 12px;
+}
+
+.book-focus.is-phone .book-focus-welcome {
+  display: none;
+}
+
+.book2d-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 18px 20px;
+}
+
+.book2d-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 14px;
+  padding-bottom: 8px;
+}
+
+.book2d-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  color: var(--text);
+  animation: book2dIn 360ms var(--ease-out) both;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@keyframes book2dIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.book2d-cover {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border-radius: var(--r-cover);
+  background: var(--surface-2);
+  box-shadow:
+    0 14px 28px -18px rgba(40, 28, 14, 0.34),
+    0 3px 10px -6px rgba(40, 28, 14, 0.18);
+  transition:
+    transform 200ms var(--ease-out),
+    box-shadow 200ms var(--ease-out);
+}
+
+.book2d-card.is-focus .book2d-cover {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  box-shadow:
+    0 20px 34px -18px rgba(40, 28, 14, 0.4),
+    0 4px 12px -6px rgba(40, 28, 14, 0.2);
+}
+
+.book2d-card:active .book2d-cover {
+  transform: scale(0.975);
+}
+
+.book2d-title {
+  overflow: hidden;
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.32;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.book2d-meta {
+  overflow: hidden;
+  font-size: 10px;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.book2d-detail {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 18px calc(13px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: blur(14px);
+}
+
+.book2d-detail-text {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.book2d-detail-text strong {
+  overflow: hidden;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.book2d-detail-text span {
+  overflow: hidden;
+  font-size: 10px;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.book2d-enter {
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 10px 15px;
+  font-size: 12.5px;
+}
+
+.book-focus.is-phone .book-focus-top .icon-btn {
+  margin-left: auto;
+}
+
+.book2d-grid.is-single {
+  grid-template-columns: minmax(0, 250px);
+  justify-content: center;
+}
+
+.book2d-detail {
+  padding-bottom: calc(34px + env(safe-area-inset-bottom));
 }
