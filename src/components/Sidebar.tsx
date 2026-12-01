@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Outline } from "../types";
 import { fmtNumber, fmtWords } from "../lib/text";
+import { chapterDisplayNames } from "../lib/numbering";
 import { t, tf } from "../lib/i18n";
 import { Icon } from "./Icon";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -34,8 +35,7 @@ interface Props {
 export function Sidebar(props: Props) {
   const {
     outline,
-    activeId,
-    bookWords,
+    activeId,    bookWords,
     bookKind,
     comicPages = 0,
     comicPanels = 0,
@@ -53,6 +53,7 @@ export function Sidebar(props: Props) {
     onMoveScene,
   } = props;
 
+  const chapterNames = useMemo(() => chapterDisplayNames(outline), [outline]);
   const [drag, setDrag] = useState<DragPayload | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -243,7 +244,7 @@ export function Sidebar(props: Props) {
                         chapterMenu(ch.id, vol.id, e.clientX, e.clientY);
                       }}
                     >
-                      <span className="ch-name">{ch.title || "未命名章"}</span>
+                      <span className="ch-name">{chapterNames.get(ch.id) ?? ch.title}</span>
                       <span className="ch-words">{ch.words > 0 ? fmtNumber(ch.words) : ""}</span>
                       <button
                         className="row-add"

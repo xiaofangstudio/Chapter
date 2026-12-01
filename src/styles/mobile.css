@@ -797,12 +797,9 @@ body,
 }
 
 @media (max-width: 420px) {
-  .topbar .seg-btn span {
-    display: none;
-  }
-
   .topbar .seg-btn {
-    padding: 0 10px;
+    padding: 0 6px;
+    gap: 4px;
   }
 
   .wb-shelf-grid {
@@ -3307,26 +3304,35 @@ body,
     background: transparent !important;
   }
 
+  /* 写作页默认只留纸面；格式坞收成底部浮层，点「工具」胶囊才弹出。 */
   .editor-toolbar {
-    position: relative;
-    left: auto;
-    right: auto;
-    bottom: auto;
-    order: 3;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    order: 0;
+    display: none;
     flex: 0 0 auto;
     height: auto;
-    min-height: 52px;
-    max-height: 210px;
-    padding: 6px 8px;
-    gap: 4px;
+    min-height: 0;
+    max-height: 52dvh;
+    padding: 12px 10px calc(16px + var(--safe-bottom, 0px));
+    gap: 6px;
     flex-wrap: wrap;
     align-content: flex-start;
     overflow-x: hidden;
     overflow-y: auto;
     border-top: 1px solid var(--border);
-    border-bottom: 0;
-    background: var(--surface);
-    box-shadow: none;
+    border-radius: 18px 18px 0 0;
+    background: color-mix(in srgb, var(--surface) 98%, transparent);
+    backdrop-filter: blur(16px) saturate(1.08);
+    box-shadow: 0 -16px 44px rgba(0, 0, 0, 0.14);
+    z-index: 72;
+  }
+
+  .editor-toolbar.mobile-open {
+    display: flex;
+    animation: chapterSheetUp 190ms var(--ease-out) both;
   }
 
   .editor-toolbar::-webkit-scrollbar {
@@ -3421,6 +3427,197 @@ body,
 
   .statusbar b {
     font-size: 11px;
+  }
+
+  /* 字数已经跟保存状态一起挪到纸面右上角，底部状态栏不再重复一份。 */
+  .statusbar .status-chip.status-words {
+    display: none;
+  }
+
+  /* 手机写作页顶部一排：左卷名胶囊（点开换卷），右「已保存 · N 字」。 */
+  .editor-mobile-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 14px;
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--text-4);
+  }
+
+  .vol-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 1 auto;
+    max-width: 64%;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+    background: var(--surface-2);
+    color: var(--text-3);
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+  }
+
+  .vol-chip:disabled {
+    opacity: 0.6;
+  }
+
+  .vol-chip-text {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .editor-mobile-facts {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-inline-start: auto;
+    overflow: hidden;
+    color: var(--text-4);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .editor-mobile-facts i {
+    font-style: normal;
+    opacity: 0.45;
+  }
+
+  .editor-mobile-facts b {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-2);
+  }
+
+  .editor-mobile-meta.save-dirty .editor-mobile-facts b,
+  .editor-mobile-meta.save-saving .editor-mobile-facts b {
+    color: var(--text);
+  }
+
+  /* 换卷用的底部选择面板 */
+  .sheet-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 92;
+    display: flex;
+    align-items: flex-end;
+    background: rgba(20, 16, 12, 0.3);
+    animation: fadeIn 150ms ease both;
+  }
+
+  .sheet-card {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-height: 72dvh;
+    padding: 4px 0 calc(10px + var(--safe-bottom, 0px));
+    border-radius: 20px 20px 0 0;
+    background: var(--surface);
+    box-shadow: 0 -18px 52px rgba(0, 0, 0, 0.22);
+    animation: chapterSheetUp 200ms var(--ease-out) both;
+  }
+
+  .sheet-card > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 14px 6px 18px;
+  }
+
+  .sheet-card > header b {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .sheet-list {
+    overflow-y: auto;
+    padding: 2px 10px;
+  }
+
+  .sheet-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    height: 48px;
+    padding: 0 12px;
+    border-radius: 12px;
+    color: var(--text-2);
+    font-size: 13.5px;
+  }
+
+  .sheet-row span {
+    flex: 1 1 auto;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    text-align: left;
+  }
+
+  .sheet-row em {
+    flex: 0 0 auto;
+    font-style: normal;
+    font-size: 11px;
+    color: var(--text-4);
+  }
+
+  .sheet-row.on {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* 「工具」胶囊：浮在纸面下方，替掉原来常驻的三行格式条 */
+  .editor-tools-fab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(56px + var(--safe-bottom, 0px) + var(--kb-inset, 0px));
+    z-index: 62;
+    height: 42px;
+    padding: 0 18px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+    background: color-mix(in srgb, var(--surface) 94%, transparent);
+    backdrop-filter: blur(12px) saturate(1.1);
+    color: var(--text-2);
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.12);
+  }
+
+  .editor-tools-fab.on {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  @keyframes chapterSheetUp {
+    from {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* 手机写作页的元信息已上移到卷名行，下面这行重复，收起。 */
+  .ch-subline {
+    display: none;
+  }
+
+  .paper .ch-title {
+    margin: 0 0 16px;
   }
 
   /* 键盘弹起时，纸面收缩，格式坞和状态栏始终在键盘上方 */
@@ -4963,6 +5160,19 @@ body,
   .topbar .seg-btn {
     min-height: 48px;
     border-radius: 12px;
+  }
+
+  /* 写作页顶部高度固定 38px，页签不能再撑到 48px，否则文字被下沿裁掉。 */
+  .topbar.is-write .seg-btn {
+    min-height: 30px;
+    padding: 0 3px;
+    line-height: 1.1;
+    align-items: center;
+  }
+
+  .topbar.is-write .topbar-center {
+    height: 40px;
+    align-items: center;
   }
 }
 
@@ -6542,3 +6752,252 @@ body,
   }
 }
 
+
+@media (max-width: 820px) {
+  /* 写作页顶栏收成一行图标：返回 / 目录 / 书名 / 检索 / 更多 */
+  .topbar.is-write .topbar-left {
+    min-height: 46px;
+    gap: 0;
+  }
+  .topbar.is-write .topbar-title {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-2);
+    padding: 0 6px;
+  }
+  .topbar.is-write .topbar-search {
+    color: var(--text-2);
+  }
+  .topbar.is-write .topbar-center {
+    height: 36px;
+    padding-top: 2px;
+  }
+  .topbar.is-write .seg-btn {
+    min-height: 32px;
+    font-size: 12px;
+    gap: 5px;
+  }
+
+  /* 纸面给底部「工具」胶囊留出空间 */
+  .stage .paper-scroll {
+    padding-bottom: 82px;
+  }
+}
+
+@media (max-width: 820px) {
+  /* 手机上「Ctrl+S 保存」没有意义 */
+  .statusbar > span:last-child {
+    display: none;
+  }
+  .statusbar .status-chip.status-words {
+    display: none;
+  }
+  /* 编辑区的格式坞是浮层，弹出时盖住纸面而不是挤走它 */
+  .stage .editor-toolbar.mobile-open {
+    bottom: 0;
+  }
+}
+
+@media (max-width: 820px) {
+  /* 检索替换：手机上一列排，输入框不许撑出屏幕 */
+  .sr-form {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .sr-field input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    font-size: 15px;
+  }
+  .sr-toggles {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .sr-count {
+    width: 100%;
+    margin-left: 0;
+    text-align: right;
+  }
+  .sr-list {
+    max-height: 38dvh;
+  }
+  .sr-hit {
+    padding: 10px 2px;
+  }
+  .sr-hit span {
+    font-size: 13.5px;
+  }
+  .sr-hit em {
+    font-size: 11px;
+  }
+
+  /* 格式坞每行都能换行，别把「语音」挤出屏幕 */
+  .editor-toolbar .tb-group {
+    flex-wrap: wrap;
+  }
+  .editor-toolbar .tbtn {
+    min-width: 40px;
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 820px) {
+  /* 底部状态栏：手机上只留「今日 / 全书 / 目标」，字要看得清 */
+  .statusbar {
+    min-height: 40px;
+    padding: 6px 12px calc(8px + var(--safe-bottom, 0px));
+    color: var(--text-3);
+    font-size: 11px;
+  }
+  .statusbar .status-chip {
+    gap: 3px;
+    padding: 0 9px;
+  }
+  .statusbar b {
+    font-size: 12px;
+    color: var(--text-2);
+  }
+
+  /* 工具坞一行放得下五个按钮，别把「语音」挤出屏幕 */
+  .editor-toolbar {
+    padding: 12px 6px calc(14px + var(--safe-bottom, 0px));
+  }
+  .editor-toolbar .tbtn {
+    min-width: 38px;
+    padding: 0 6px;
+    gap: 3px;
+  }
+  .editor-toolbar .tbtn span {
+    font-size: 11.5px;
+  }
+  .editor-toolbar .editor-sheet-close {
+    min-width: 34px;
+    padding: 0;
+  }
+}
+
+/* ── 2.6.0 手机端结构修整 ───────────────────────────────
+   1) 返回键永远在最左，目录第二；格式「工具」按钮上移到顶栏
+   2) 工具类面板统一成底部抽屉（sticky 头 + 只有内容滚动）
+   3) 信息栏把手与关闭按钮固定，不再跟着内容上下滚 */
+@media (max-width: 820px) {
+  .topbar-format {
+    display: inline-flex;
+  }
+  .topbar-left {
+    gap: 2px;
+  }
+
+  .backdrop:has(.modal.compact) {
+    align-items: end;
+    justify-items: stretch;
+    padding: 0;
+    background: color-mix(in srgb, var(--bg) 62%, transparent);
+    backdrop-filter: blur(2px);
+  }
+
+  .modal.compact {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: 86dvh;
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 22px 22px 0 0;
+    box-shadow: 0 -18px 50px rgba(30, 22, 12, 0.22);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: chapterSheetUp 0.26s cubic-bezier(0.22, 0.9, 0.3, 1);
+  }
+
+  .modal.compact .modal-head {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .modal.compact .modal-head h3 {
+    font-size: 16.5px;
+  }
+
+  .modal.compact .modal-head p {
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+
+  .modal.compact .modal-head .icon-btn {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+  }
+
+  .modal.compact .modal-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 12px 16px calc(14px + var(--safe-bottom, 0px));
+  }
+
+  .modal.compact .modal-actions {
+    position: static;
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 10px 16px calc(10px + var(--safe-bottom, 0px));
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .info-panel {
+    overflow: hidden;
+  }
+
+  .info-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .info-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 抽屉里的分组标题与行，跟设置页保持同一套手感 */
+  .sr-block {
+    display: grid;
+    gap: 10px;
+  }
+  .sr-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .sr-line {
+    font-size: 12.5px;
+    color: var(--text-2);
+  }
+  .sr-warn {
+    margin: 8px 0 0;
+    font-size: 12px;
+    color: #a8482a;
+  }
+  .sr-hit-sub {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .sr-hit-actions {
+    display: flex;
+    gap: 6px;
+  }
+}

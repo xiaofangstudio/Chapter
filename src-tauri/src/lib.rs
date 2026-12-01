@@ -201,7 +201,7 @@ fn default_outline_at(ms: i64) -> Value {
                 "chapters": [
                     {
                         "id": format!("c_{ms}"),
-                        "title": "第一章",
+                        "title": "未命名章节",
                         "summary": "",
                         "scenes": [],
                         "words": 0,
@@ -287,7 +287,7 @@ fn ensure_project(project: &Path) -> Result<(), String> {
             write_chapter_body(
                 &chapters_dir(project).join(format!("{ch}.md")),
                 ch,
-                "第一章",
+                "未命名章节",
                 "",
             )?;
         }
@@ -1375,7 +1375,7 @@ fn create_book(
         write_chapter_body(
             &chapters_dir(&dir).join(format!("{cid}.md")),
             &cid,
-            "第一章",
+            "未命名章节",
             "",
         )?;
     }

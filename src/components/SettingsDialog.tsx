@@ -649,7 +649,7 @@ function GitPanel({ projectPath, onReloadProject, onSaveCurrent }: {
 }
 
 function AboutPanel({ language }: { language: UiLanguage }) {
-  const [version, setVersion] = useState("2.2");
+  const [version, setVersion] = useState("2.6");
   const [copied, setCopied] = useState(false);
   const [treasure, setTreasure] = useState(false);
   useEffect(() => {
@@ -702,7 +702,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
       ? "appearance"
       : (props.initialSection ?? "appearance"),
   );
-  const [version, setVersion] = useState("2.2");
+  const [version, setVersion] = useState("2.6");
   useEffect(() => {
     getVersion().then((v) => setVersion(formatVersion(v))).catch(() => {});
   }, []);

@@ -1611,6 +1611,11 @@ textarea.input {
   flex: 1;
 }
 
+/* 写作页工具坞开关：默认收起，只在手机端以「工具」胶囊浮在纸面下方。 */
+.editor-tools-fab {
+  display: none;
+}
+
 .tbtn {
   min-width: 30px;
   height: 30px;
@@ -1790,7 +1795,8 @@ textarea.input {
 }
 
 .ch-title::placeholder {
-  color: #cbbba6;
+  color: #9a9a9a;
+  opacity: 1;
 }
 
 .ch-subline {
@@ -14342,4 +14348,194 @@ sup.fn-ref:hover { text-decoration: underline; }
 
 .book2d-detail {
   padding-bottom: calc(34px + env(safe-area-inset-bottom));
+}
+
+/* ── 全书检索替换 ── */
+.sr-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.sr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sr-field > span {
+  font-size: 11px;
+  color: var(--text-4);
+  letter-spacing: 0.04em;
+}
+.sr-field input {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13.5px;
+}
+.sr-field input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.sr-toggles {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.sr-toggle {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+.sr-toggle.on {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.sr-count {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+.sr-list {
+  max-height: min(48dvh, 420px);
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+.sr-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 9px 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  text-align: left;
+}
+.sr-hit em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--text-4);
+}
+.sr-hit span {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.sr-hit:hover span {
+  color: var(--text);
+}
+.sr-more {
+  padding: 10px 4px;
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+/* ── 人名 / 称谓统一 ── */
+.nc-loading {
+  padding: 40px 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-4);
+}
+.nc-block {
+  margin-bottom: 16px;
+}
+.nc-block > b {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  letter-spacing: 0.03em;
+}
+.nc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.nc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.nc-chip em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+.nc-chip.ghost {
+  border-style: dashed;
+  color: var(--text-3);
+}
+.nc-empty {
+  font-size: 12px;
+  color: var(--text-4);
+}
+.nc-list {
+  display: flex;
+  flex-direction: column;
+}
+.nc-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  font-size: 13px;
+  color: var(--text-2);
+}
+.nc-row i {
+  font-style: normal;
+  margin: 0 4px;
+  color: var(--text-4);
+}
+.nc-row em {
+  flex: 0 0 auto;
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--text-4);
+}
+.nc-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--text-4);
+}
+.nc-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.nc-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+/* 顶栏的格式「工具」按钮只在手机端出现；桌面端用编辑器自带的格式条 */
+.topbar-format {
+  display: none;
 }

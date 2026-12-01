@@ -63,7 +63,7 @@ import { api, errText } from "./lib/api";
 performance.mark?.("chapter:app-module");
 import { countWords, dateKey } from "./lib/text";
 import { normalizeProofread } from "./lib/proofread";
-import { formatChapterTitle, normalizeNumbering } from "./lib/numbering";
+import { isUntitledChapter, UNTITLED_CHAPTER } from "./lib/numbering";
 import { ensureUiPack, setUiLanguage, t, tf } from "./lib/i18n";
 import { isStyledLanguage } from "./lib/i18n-style";
 import { isScriptLanguage } from "./lib/i18n-script";
@@ -77,6 +77,7 @@ import { GlobalContextMenu } from "./components/GlobalContextMenu";
 import { Welcome } from "./components/Welcome";
 import { WorkspaceHome } from "./components/WorkspaceHome";
 import { TopBar } from "./components/TopBar";
+import { SearchReplace, NameCheck, VersionsSheet, type ToolChapter } from "./components/BookTools";
 import { MobileToolbox, type MobileToolAction } from "./components/MobileToolbox";
 import { Sidebar } from "./components/Sidebar";
 
@@ -169,7 +170,7 @@ function normalizeOutline(raw: unknown): Outline {
           const scenes = Array.isArray(ch.scenes) ? ch.scenes : [];
           return {
             id: (ch.id as string) || `c_${Date.now()}_${vi}_${ci}`,
-            title: (ch.title as string) || `第${ci + 1}章`,
+            title: typeof ch.title === "string" ? ch.title : UNTITLED_CHAPTER,
             summary: (ch.summary as string) || "",
             words: Number(ch.words) || 0,
             updatedAt: Number(ch.updatedAt) || 0,
@@ -541,6 +542,9 @@ export default function App() {
   const [modal, setModal] = useState<null | "new" | "export" | "snapshots" | "shelfSettings">(
     null,
   );
+  const [bookTool, setBookTool] = useState<null | "search" | "names" | "versions">(null);
+  /** 顶栏「工具」按钮的信号：每次 +1，让编辑器把格式坞拉起来。 */
+  const [editorToolsSignal, setEditorToolsSignal] = useState(0);
   const modalCloseTimer = useRef<number | undefined>(undefined);
   const modalHistory = useRef(false);
   const projectHistory = useRef(false);
@@ -1212,8 +1216,47 @@ export default function App() {
     [doSave],
   );
 
-  const projectPath = project?.path ?? null;
+  /** 全书替换：把改过的章整篇落盘，顺手重算字数。 */
+  const applyReplace = useCallback(
+    async (next: { id: string; body: string }[], replaced: number) => {
+      const p = projectRef.current;
+      if (!p || next.length === 0) return;
+      const map = new Map(next.map((n) => [n.id, n.body]));
+      const outline: Outline = {
+        ...p.outline,
+        volumes: p.outline.volumes.map((v) => ({
+          ...v,
+          chapters: v.chapters.map((c) =>
+            map.has(c.id) ? { ...c, words: countWords(map.get(c.id)!), updatedAt: Date.now() } : c,
+          ),
+        })),
+      };
+      const bodies = { ...p.bodies, ...Object.fromEntries(next.map((n) => [n.id, n.body])) };
+      const total = allChapters(outline).reduce((n, c) => n + (c.words ?? 0), 0);
+      const meta: BookMeta = { ...p.meta, wordCount: total, updatedAt: Date.now() };
+      commit({ ...p, outline, meta, bodies });
+      try {
+        await Promise.all(
+          next.map((n) => {
+            const ch = findChapter(outline, n.id);
+            return ch ? api.saveChapter(p.path, n.id, ch.title, n.body) : Promise.resolve();
+          }),
+        );
+        await Promise.all([
+          api.saveJson(p.path, "outline.json", JSON.stringify(outline)),
+          api.saveJson(p.path, "book.json", JSON.stringify(meta)),
+        ]);
+        toast(`已替换 ${replaced} 处`);
+        // 正在编辑的章被改过，重挂编辑器，免得 DOM 里还是旧字。
+        if (activeRef.current && map.has(activeRef.current)) setEditorEpoch((n) => n + 1);
+      } catch (e) {
+        toast(`替换写入失败：${errText(e)}`, { warn: true });
+      }
+    },
+    [commit, toast],
+  );
 
+  const projectPath = project?.path ?? null;
   useEffect(() => {
     if (!projectPath) return;
     const t = window.setInterval(() => {
@@ -1828,12 +1871,8 @@ export default function App() {
       }
       const id = `c_${Date.now()}`;
       const comic = p.meta.kind === "comic";
-      const globalIndex = outline.volumes.reduce((n, v) => n + v.chapters.length, 0);
-      const title = formatChapterTitle(
-        normalizeNumbering(p.meta.numbering, p.meta),
-        globalIndex,
-        vol.chapters.length,
-      );
+      // 新章先留空标题，由目录统一显示“未命名章节”，用户进编辑器直接写标题即可。
+      const title = UNTITLED_CHAPTER;
       const ch: Chapter = {
         id,
         title,
@@ -1853,6 +1892,7 @@ export default function App() {
       lastSaved.current[id] = "";
       scheduleOutline(outline);
       setActiveId(id);
+      setIntro(false);
       setView("write");
       try {
         await api.saveChapter(p.path, id, title, "");
@@ -1912,7 +1952,7 @@ export default function App() {
       setPrompt({
         title: t("重命名章节"),
         label: t("章节名"),
-        value: chapter.title,
+        value: isUntitledChapter(chapter.title) ? "" : chapter.title,
         confirmText: t("保存"),
         onOk: (value) => {
           if (!value) return;
@@ -2909,6 +2949,27 @@ export default function App() {
     [flat],
   );
 
+  /* 全书工具（检索替换 / 人名统一）用的章列表：卷名 + 标题 + 正文都在内存里。 */
+  const toolChapters = useMemo<ToolChapter[]>(() => {
+    if (!project) return [];
+    return project.outline.volumes.flatMap((v) =>
+      v.chapters.map((c) => ({
+        id: c.id,
+        title: c.title || "未命名章节",
+        volume: v.title,
+        body: project.bodies[c.id] ?? "",
+      })),
+    );
+  }, [project]);
+
+  const editorVolumes = useMemo(
+    () =>
+      project
+        ? project.outline.volumes.map((v) => ({ id: v.id, title: v.title, count: v.chapters.length }))
+        : [],
+    [project],
+  );
+
   const currentBookSummary = useMemo(
     () => books.find((b) => project && b.path === project.path) ?? null,
     [books, project?.path],
@@ -3149,14 +3210,26 @@ export default function App() {
             }}
             onImport={() => void pickImport("append")}
             onTransfer={() => {
+              // 手机上「手机互传」是收端：直接起扫码去扫电脑的二维码，
+              // 不是把电脑端那张「等待手机扫码」摆在自己面前。
+              if (typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) {
+                setScanOpen(true);
+                return;
+              }
               setTransferBookPath(project.path);
               setTransferOpen(true);
+            }}
+            onSearch={() => setBookTool("search")}
+            onNameCheck={() => setBookTool("names")}
+            onFormatTools={() => {
+              setMobileNav(false);
+              setEditorToolsSignal((n) => n + 1);
             }}
             onSnapshots={() => {
               void loadSnapshots(project.path);
               setModal("snapshots");
             }}
-            onVersions={() => openSettings("git")}
+            onVersions={() => setBookTool("versions")}
             onBack={backFromBook}
             onBookSettings={() => setMetaDialog(true)}
             onMatter={() => setMatterDialog(true)}
@@ -3164,7 +3237,49 @@ export default function App() {
             onDeleteBook={deleteBook}
           />
 
+          {bookTool === "search" && (
+            <SearchReplace
+              chapters={toolChapters}
+              activeId={activeId ?? undefined}
+              onClose={() => setBookTool(null)}
+              onOpenChapter={(id) => {
+                setBookTool(null);
+                selectChapter(id);
+              }}
+              onApply={(next, replaced) => {
+                void applyReplace(next, replaced);
+                setBookTool(null);
+              }}
+            />
+          )}
 
+          {bookTool === "names" && (
+            <NameCheck
+              chapters={toolChapters}
+              names={project.lore.entries
+                .filter((e) => e.kind === "character" || e.kind === "place")
+                .map((e) => e.name)
+                .filter(Boolean)}
+              onClose={() => setBookTool(null)}
+              onOpenChapter={(id) => {
+                setBookTool(null);
+                selectChapter(id);
+              }}
+            />
+          )}
+
+
+
+          {bookTool === "versions" && (
+            <VersionsSheet
+              bookPath={project.path}
+              onClose={() => setBookTool(null)}
+              onRestored={() => {
+                setBookTool(null);
+                void openProject(project.path, { skipSave: true });
+              }}
+            />
+          )}
 
           <div className="ws-body">
             {mobileNav && (
@@ -3220,11 +3335,17 @@ export default function App() {
                     index={chapterIndex >= 0 ? chapterIndex : 0}
                     total={flat.length}
                     volumeTitle={activeVolume?.title}
+                    volumeId={activeVolume?.id}
+                    volumes={editorVolumes}
+                    onSwitchVolume={(volId) =>
+                      activeChapter && moveChapter(activeChapter.id, volId, null)
+                    }
                     saveState={saveState}
                     bookWords={bookWords}
                     todayAdded={todayAdded}
                     focusMode={focus}
                     apiRef={editorRef}
+                    openToolsSignal={editorToolsSignal}
                     proofread={project.proofread}
                     onProofread={saveProofread}
                     voicePad={voicePad}

@@ -23,6 +23,7 @@ import type {
 import type { BookMeta, Chapter, ProofreadConfig, ProofreadIssue, SaveState } from "../types";
 import { countWords, countWordsChunked, escapeHtml, fmtNumber, fmtTime, fmtWords, htmlToMd, mdToHtml } from "../lib/text";
 import { fmtDateTime, t, tf } from "../lib/i18n";
+import { isUntitledChapter, UNTITLED_CHAPTER } from "../lib/numbering";
 import { api, errText } from "../lib/api";
 import { recallScroll, rememberScroll } from "../lib/viewMemory";
 import {
@@ -109,6 +110,11 @@ interface Props {
   index: number;
   total: number;
   volumeTitle?: string;
+  volumeId?: string;
+  /** 手机上点卷名弹出的选卷列表：本章可以改挂到哪一卷。 */
+  volumes?: { id: string; title: string; count: number }[];
+  onSwitchVolume?: (volumeId: string) => void;
+
   saveState?: SaveState;
   bookWords: number;
   todayAdded: number;
@@ -124,6 +130,7 @@ interface Props {
   onInsertLore: () => void;
   onToggleFocus: () => void;
   apiRef: MutableRefObject<EditorHandle | null>;
+  openToolsSignal?: number;
 }
 
 export function Editor({
@@ -134,6 +141,10 @@ export function Editor({
   index,
   total,
   volumeTitle,
+  volumeId,
+  volumes = [],
+  onSwitchVolume,
+
   saveState = "saved",
   bookWords,
   todayAdded,
@@ -149,6 +160,7 @@ export function Editor({
   onInsertLore,
   onToggleFocus,
   apiRef,
+  openToolsSignal,
 }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -162,7 +174,7 @@ export function Editor({
   const onBodyRef = useRef(onBody);
   onBodyRef.current = onBody;
 
-  const [title, setTitle] = useState(chapter.title);
+  const [title, setTitle] = useState(isUntitledChapter(chapter.title) ? "" : chapter.title);
   const titleRef = useRef<HTMLInputElement>(null);
   const [empty, setEmpty] = useState(!body.trim());
   const [words, setWords] = useState(chapter.words || 0);
@@ -178,6 +190,11 @@ export function Editor({
   const [fontChoice, setFontChoice] = useState<FontChoice>(readFontChoice);
   const [fontOpen, setFontOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  /** 顶栏「工具」按钮每次点一下就把信号 +1，用来从外面把格式坞拉起来。 */
+  useEffect(() => {
+    if (openToolsSignal && openToolsSignal > 0) setToolsOpen(true);
+  }, [openToolsSignal]);
+  const [volPick, setVolPick] = useState(false);
   const [fontErr, setFontErr] = useState("");
   const [customName, setCustomName] = useState(() => {
     try {
@@ -383,7 +400,9 @@ export function Editor({
 
   useEffect(() => {
     // 外部改名（书籍菜单 / 大纲墙）后同步回来；用户正在输入时不打扰光标
-    if (document.activeElement !== titleRef.current) setTitle(chapter.title);
+    if (document.activeElement !== titleRef.current) {
+      setTitle(isUntitledChapter(chapter.title) ? "" : chapter.title);
+    }
   }, [chapter.title]);
 
   // 进章节：灌入受限 Markdown，默认段落用 <p>
@@ -1200,13 +1219,11 @@ export function Editor({
 
   const commitTitle = (value: string) => {
     window.clearTimeout(titleTimer.current);
-    titleTimer.current = window.setTimeout(() => onTitle(value.trim() || "未命名"), 380);
+    titleTimer.current = window.setTimeout(() => onTitle(value.trim() || UNTITLED_CHAPTER), 380);
   };
 
   const goalPct =
     meta.targetWords > 0 ? Math.min(100, Math.round((bookWords / meta.targetWords) * 100)) : 0;
-  const saveLabel =
-    saveState === "saving" ? t("保存中") : saveState === "dirty" ? t("未保存") : t("已保存");
 
   return (
     <>
@@ -1383,14 +1400,22 @@ export function Editor({
         <article className="paper" style={{ "--editor-font": `${fontSize}px` } as CSSProperties}>
           {isPhone && (
             <div className={`editor-mobile-meta save-${saveState}`}>
-              <span className="editor-mobile-volume">
-                {volumeTitle || tf("第 {index} / {total} 章", { index: index + 1, total })}
-              </span>
+              <button
+                type="button"
+                className="vol-chip"
+                disabled={volumes.length === 0}
+                onClick={() => setVolPick(true)}
+                title={t("选择本章所在卷")}
+              >
+                <span className="vol-chip-text">
+                  {volumeTitle || tf("第 {index} / {total} 章", { index: index + 1, total })}
+                </span>
+                <Icon name="chevron" size={11} />
+              </button>
               <span className="editor-mobile-facts">
-                <i />
-                <b>{saveLabel}</b>
-                <em>|</em>
-                <span>{fmtNumber(words)} {t("字")}</span>
+                {saveState === "saving" ? t("保存中") : saveState === "dirty" ? t("未保存") : t("已保存")}
+                <i>·</i>
+                <b>{fmtNumber(words)}</b> {t("字")}
               </span>
             </div>
           )}
@@ -1399,14 +1424,14 @@ export function Editor({
             ref={titleRef}
             value={title}
             spellCheck={false}
-            placeholder={t("这一章叫什么")}
+            placeholder={t(UNTITLED_CHAPTER)}
             onChange={(e) => {
               setTitle(e.target.value);
               commitTitle(e.target.value);
             }}
             onBlur={() => {
               window.clearTimeout(titleTimer.current);
-              onTitle(title.trim() || "未命名");
+              onTitle(title.trim() || UNTITLED_CHAPTER);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -1416,16 +1441,16 @@ export function Editor({
             }}
           />
           <div className="ch-subline">
-            <span>
-              {tf("第 {index} / {total} 章", { index: index + 1, total })}
-            </span>
             {!isPhone && (
               <>
+                <span>
+                  {tf("第 {index} / {total} 章", { index: index + 1, total })}
+                </span>
                 <span className="dot" />
                 <span>{tf("{count} 个场景", { count: chapter.scenes.length })}</span>
+                <span className="dot" />
               </>
             )}
-            <span className="dot" />
             <span>{t("上次更新")} {fmtDateTime(chapter.updatedAt)}</span>
           </div>
           <div className="body-wrap">
@@ -1533,19 +1558,37 @@ export function Editor({
         </div>
       )}
 
-      {isPhone && (
-        <button
-          className={`editor-tools-fab${toolsOpen ? " on" : ""}`}
-          title={t("写作")}
-          aria-label={t("写作")}
-          onClick={() => setToolsOpen((v) => !v)}
-        >
-          <Icon name="type" size={17} />
-        </button>
+      {isPhone && volPick && (
+        <div className="sheet-scrim" onMouseDown={(e) => e.target === e.currentTarget && setVolPick(false)}>
+          <div className="sheet-card" role="dialog" aria-modal="true" aria-label={t("本章所在卷")}>
+            <header>
+              <b>{t("本章所在卷")}</b>
+              <button className="icon-btn" onClick={() => setVolPick(false)} title={t("关闭")}>
+                <Icon name="close" size={16} />
+              </button>
+            </header>
+            <div className="sheet-list">
+              {volumes.map((v) => (
+                <button
+                  key={v.id}
+                  className={`sheet-row${v.id === volumeId ? " on" : ""}`}
+                  onClick={() => {
+                    if (v.id !== volumeId) onSwitchVolume?.(v.id);
+                    setVolPick(false);
+                  }}
+                >
+                  <span>{v.title}</span>
+                  <em>{tf("{count} 章", { count: v.count })}</em>
+                  {v.id === volumeId && <Icon name="check" size={15} />}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
 
       <footer className="statusbar">
-        <span className="status-chip">
+        <span className="status-chip status-words">
           {t("本章")} <b>{fmtNumber(words)}</b> {t("字")}
         </span>
         <span className="status-chip">

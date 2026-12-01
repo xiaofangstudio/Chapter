@@ -25,6 +25,9 @@ interface Props {
   onVersions: () => void;
   onImport: () => void;
   onTransfer: () => void;
+  onSearch: () => void;
+  onNameCheck: () => void;
+  onFormatTools: () => void;
   onBack: () => void;
   onBookSettings: () => void;
   onMatter: () => void;
@@ -53,6 +56,9 @@ export function TopBar(props: Props) {
     onVersions,
     onImport,
     onTransfer,
+    onSearch,
+    onNameCheck,
+    onFormatTools,
     onBack,
     onBookSettings,
     onMatter,
@@ -88,6 +94,8 @@ export function TopBar(props: Props) {
     { label: t("副文本 · Markdown…"), icon: "file", onClick: onMatter },
     { label: t("导入书稿…"), icon: "download", onClick: onImport },
     { label: t("手机互传…"), icon: "arrow", onClick: onTransfer },
+    { label: t("全书检索替换"), icon: "search" as const, onClick: onSearch },
+    { label: t("人名/称谓统一"), icon: "users" as const, onClick: onNameCheck },
     { label: t("版本与回档"), icon: "clock" as const, onClick: onVersions },
     { label: t("版本历史"), icon: "file", onClick: onSnapshots },
     { label: t("回到书籍详情"), icon: "book", onClick: onBack },
@@ -97,11 +105,11 @@ export function TopBar(props: Props) {
   return (
     <header className={`topbar${view === "write" ? " is-write" : ""}`}>
       <div className="topbar-left">
-        <button className="icon-btn topbar-nav-toggle" title={t("目录")} onClick={onToggleSidebar}>
-          <Icon name="outline" size={17} />
-        </button>
         <button className="icon-btn topbar-back" title={t("返回")} onClick={onBack}>
           <Icon name="chevron" size={18} />
+        </button>
+        <button className="icon-btn topbar-nav-toggle" title={t("目录")} onClick={onToggleSidebar}>
+          <Icon name="outline" size={17} />
         </button>
         <div className="book-chip">
           <NovelCover
@@ -122,6 +130,12 @@ export function TopBar(props: Props) {
               ? t("未保存")
               : t("已保存")}
         </span>
+        <button className="icon-btn topbar-search" title={t("全书检索替换")} onClick={onSearch}>
+          <Icon name="search" size={17} />
+        </button>
+        <button className="icon-btn topbar-format" title={t("工具")} onClick={onFormatTools}>
+          <Icon name="type" size={17} />
+        </button>
         <button
           className="icon-btn"
           title={t("书籍菜单")}
@@ -135,12 +149,13 @@ export function TopBar(props: Props) {
       </div>
 
       <div className="topbar-center">
-        <button className={`seg-btn${view === "write" ? " on" : ""}`} onClick={() => onView("write")}>
+        <button className={`seg-btn${view === "write" ? " on" : ""}`} onClick={() => onView("write")} title={meta.kind === "comic" ? t("作画") : t("写作")}>
           <Icon name={meta.kind === "comic" ? "image" : "book"} size={14} />
-          {meta.kind === "comic" ? t("作画") : t("写作")}
+          <span className="seg-label">{meta.kind === "comic" ? t("作画") : t("写作")}</span>
         </button>
         <button
           className={`seg-btn${view === "outline" || view === "bookOutline" ? " on" : ""}`}
+          title={t("大纲")}
           onClick={(e) => {
             if (view === "outline" || view === "bookOutline") {
               const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -152,22 +167,24 @@ export function TopBar(props: Props) {
           }}
         >
           <Icon name="outline" size={14} />
-          {t("大纲")}
+          <span className="seg-label">{t("大纲")}</span>
           <Icon name="chevron" size={11} className="seg-caret" />
         </button>
         <button
           className={`seg-btn${view === "lore" && loreMode !== "map" ? " on" : ""}`}
           onClick={() => onView("lore")}
+          title={t("设定")}
         >
           <Icon name="users" size={14} />
-          {t("设定")}
+          <span className="seg-label">{t("设定")}</span>
         </button>
         <button
           className={`seg-btn${view === "lore" && loreMode === "map" ? " on" : ""}`}
           onClick={onWorldMap}
+          title={t("世界观")}
         >
           <Icon name="pin" size={14} />
-          {t("世界观")}
+          <span className="seg-label">{t("世界观")}</span>
         </button>
       </div>
 
@@ -182,19 +199,19 @@ export function TopBar(props: Props) {
         >
           <Icon name="panel" size={17} />
         </button>
-        <button className="btn btn-primary btn-sm" onClick={onExport} style={{ margin: "0 4px" }}>
+        <button className="btn btn-primary btn-sm topbar-export" onClick={onExport} style={{ margin: "0 4px" }}>
           <Icon name="export" size={14} />
           {t("导出")}
         </button>
         <button
-          className="icon-btn"
+          className="icon-btn topbar-theme"
           title={theme === "light" ? t("切到夜幕") : t("切到夕阳")}
           onClick={onToggleTheme}
         >
           <Icon name={theme === "light" ? "moon" : "sun"} size={17} />
         </button>
         <button
-          className="icon-btn"
+          className="icon-btn topbar-settings"
           title={t("偏好设置")}
           onClick={onSettings}
         >

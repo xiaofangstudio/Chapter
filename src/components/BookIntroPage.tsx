@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { BookMeta, Chapter, Outline } from "../types";
 import { fmtWords } from "../lib/text";
 import { fmtDateTime, t } from "../lib/i18n";
+import { chapterDisplayNames } from "../lib/numbering";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { Icon } from "./Icon";
 import { Logo } from "./Logo";
@@ -41,6 +42,7 @@ export function BookIntroPage(props: Props) {
     [outline],
   );
   const total = useMemo(() => flat.reduce((n, c) => n + (c.words ?? 0), 0), [flat]);
+  const chapterNames = useMemo(() => chapterDisplayNames(outline), [outline]);
   const indexedFlat = useMemo(() => {
     const rows: { ch: Chapter; volumeId: string; volumeTitle: string; volumeNo: number; no: number; localNo: number }[] = [];
     let no = 0;
@@ -142,7 +144,7 @@ export function BookIntroPage(props: Props) {
     const needle = q.trim().toLowerCase();
     return indexedFlat
       .filter((row) => row.volumeId === mobileVolume)
-      .filter((row) => !needle || `${row.ch.title} ${row.ch.summary} ${row.volumeTitle}`.toLowerCase().includes(needle))
+      .filter((row) => !needle || `${chapterNames.get(row.ch.id) ?? row.ch.title} ${row.ch.summary} ${row.volumeTitle}`.toLowerCase().includes(needle))
       .sort((a, b) => (sortDesc ? b.no - a.no : a.no - b.no));
   }, [indexedFlat, mobileVolume, q, sortDesc]);
 
@@ -487,7 +489,7 @@ export function BookIntroPage(props: Props) {
                       }}
                     >
                       <span className="intro-m-chapter-main">
-                        <b>{row.ch.title || t("未命名")}</b>
+                        <b>{chapterNames.get(row.ch.id) ?? row.ch.title}</b>
                         <em>{fmtWords(row.ch.words ?? 0)} {t("字")}</em>
                         <em className="intro-m-chapter-date">{t("上次更新")} {fmtDateTime(row.ch.updatedAt)}</em>
                       </span>
@@ -722,7 +724,7 @@ export function BookIntroPage(props: Props) {
                                 {String(firstIndex + ci + 1).padStart(2, "0")}
                               </span>
                               <span className="intro-chapter-main">
-                                <b>{ch.title || `${t("第")}${ci + 1}${t("章")}`}</b>
+                                <b>{chapterNames.get(ch.id) ?? ch.title}</b>
                                 <em>{ch.summary || t("还没有摘要")}</em>
                               </span>
                               <span className="intro-chapter-words">

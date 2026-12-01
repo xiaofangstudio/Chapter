@@ -43,6 +43,7 @@ export function InfoPanel({
       <button className="info-close icon-btn" onClick={onClose} aria-label={t("关闭")}>
         <Icon name="close" size={15} />
       </button>
+      <div className="info-scroll">
       <div className="panel-card">
         <div className="panel-title">
           <span>{t("今日")}</span>
@@ -99,7 +100,7 @@ export function InfoPanel({
         {chapter ? (
           <>
             <div style={{ fontSize: 13, lineHeight: 1.55, color: "var(--text)", marginBottom: 8 }}>
-              {chapter.title || t("未命名章")}
+              {chapter.title || "未命名章节"}
             </div>
             <div style={{ fontSize: 11, color: "var(--text-3)", lineHeight: 1.7 }}>
               {chapter.summary?.trim() || t("这一章还没有摘要。去大纲里写一句。")}
@@ -190,6 +191,7 @@ export function InfoPanel({
           {t("查看全部版本")}
           <Icon name="arrow" size={12} />
         </button>
+      </div>
       </div>
     </aside>
   );

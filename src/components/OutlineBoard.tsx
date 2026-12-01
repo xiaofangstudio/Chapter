@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Lore, Outline } from "../types";
 import { fmtNumber } from "../lib/text";
+import { chapterDisplayNames } from "../lib/numbering";
 import { t, tf } from "../lib/i18n";
 import { recallScroll, rememberScroll } from "../lib/viewMemory";
 import { Icon } from "./Icon";
@@ -49,6 +50,7 @@ export function OutlineBoard(props: Props) {
     onMoveScene,
     scenesSignal,
   } = props;
+  const chapterNames = useMemo(() => chapterDisplayNames(outline), [outline]);
   const [sceneMode, setSceneMode] = useState(false);
   const [drag, setDrag] = useState<{ vol: string; id: string } | null>(null);
   const [dragVolume, setDragVolume] = useState<string | null>(null);
@@ -337,7 +339,7 @@ export function OutlineBoard(props: Props) {
                         </button>
                       </div>
                     </div>
-                    <h4>{ch.title || t("未命名章")}</h4>
+                    <h4>{chapterNames.get(ch.id) ?? ch.title}</h4>
                     <textarea
                       className="ocard-summary"
                       value={ch.summary ?? ""}

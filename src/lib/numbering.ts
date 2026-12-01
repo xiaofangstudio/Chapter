@@ -1,6 +1,36 @@
 import type { BookMeta, NumberingRule, Outline } from "../types";
 
 const CN_DIGITS = "零一二三四五六七八九";
+export const UNTITLED_CHAPTER = "未命名章节";
+
+/** 空标题、以及历史上写入过的占位名，都按“未命名章节”处理。 */
+export function isUntitledChapter(title: string | null | undefined): boolean {
+  const value = (title ?? "").trim();
+  return !value || value === "未命名" || value === "未命名章" || value === UNTITLED_CHAPTER;
+}
+
+/**
+ * 目录里显示章节名：只有一章没标题时叫“未命名章节”，
+ * 多章重名时依次叫“未命名章节一、未命名章节二”。
+ */
+export function chapterDisplayNames(outline: Outline): Map<string, string> {
+  const all = outline.volumes.flatMap((v) => v.chapters);
+  const untitledCount = all.filter((ch) => isUntitledChapter(ch.title)).length;
+  let untitledIndex = 0;
+  const names = new Map<string, string>();
+  all.forEach((ch) => {
+    if (isUntitledChapter(ch.title)) {
+      untitledIndex += 1;
+      names.set(
+        ch.id,
+        untitledCount > 1 ? `${UNTITLED_CHAPTER}${chineseNumber(untitledIndex)}` : UNTITLED_CHAPTER,
+      );
+    } else {
+      names.set(ch.id, ch.title);
+    }
+  });
+  return names;
+}
 
 export function chineseNumber(n: number): string {
   if (!Number.isFinite(n) || n < 0) return String(n);
