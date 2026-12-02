@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { t, tf } from "../lib/i18n";
 import { api, errText } from "../lib/api";
+import { gitEnabled, setGitEnabled } from "../lib/gitPref";
 import type { GitCommit, GitStatus } from "../types";
 import { Icon } from "./Icon";
 import { Modal } from "./Modals";
@@ -408,6 +409,7 @@ export function VersionsSheet({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmHash, setConfirmHash] = useState<string | null>(null);
+  const [on, setOn] = useState(() => gitEnabled());
 
   const load = async () => {
     try {
@@ -439,9 +441,38 @@ export function VersionsSheet({
     }
   };
 
+  const switchRow = (
+    <div className="sr-switch">
+      <div>
+        <b>{t("Git 版本管理")}</b>
+        <span>{on ? t("已开启 · 存一版才留一版") : t("已关闭 · 不建仓库、不留历史")}</span>
+      </div>
+      <button
+        className={`set-switch${on ? " on" : ""}`}
+        role="switch"
+        aria-checked={on}
+        aria-label={t("Git 版本管理")}
+        onClick={() => {
+          const next = !on;
+          setGitEnabled(next);
+          setOn(next);
+        }}
+      >
+        <i />
+      </button>
+    </div>
+  );
+
   return (
     <Modal title={t("版本与回档")} subtitle={t("每存一版都留一份完整稿，写坏了随时回来")} compact onClose={onClose}>
-      {!status ? (
+      {switchRow}
+      {!on ? (
+        <div className="sr-block">
+          <p className="sr-hint">
+            {t("默认关着：一本书的历史攒久了能到好几个 G。要回档就上面打开，再给这本书开一次版本管理。")}
+          </p>
+        </div>
+      ) : !status ? (
         <div className="sr-empty">{error || t("正在检查 Git 环境…")}</div>
       ) : !status.installed ? (
         <div className="sr-empty">{t("这台机器还没装 Git，装上之后才能存版本。桌面端设置里可以一键打开下载页。")}</div>

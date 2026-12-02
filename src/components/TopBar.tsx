@@ -134,7 +134,7 @@ export function TopBar(props: Props) {
           <Icon name="search" size={17} />
         </button>
         <button className="icon-btn topbar-format" title={t("工具")} onClick={onFormatTools}>
-          <Icon name="type" size={17} />
+          <Icon name="typeT" size={17} />
         </button>
         <button
           className="icon-btn"

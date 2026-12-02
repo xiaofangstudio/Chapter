@@ -18,6 +18,8 @@ import { ACCENTS, LANGUAGES, UI_STYLES } from "../types";
 import { t } from "../lib/i18n";
 import { api, errText } from "../lib/api";
 import { readScanRules, writeScanRules } from "../lib/split";
+import { gitEnabled, setGitEnabled } from "../lib/gitPref";
+import { AI_MODEL, useAiEnabled } from "../lib/aiPref";
 import { DEFAULT_VOICE_MARKS, VOICE_MARKS } from "../lib/voice";
 import type { LocalProfile } from "../lib/profile";
 import { Icon } from "./Icon";
@@ -367,6 +369,7 @@ function GitPanel({ projectPath, onReloadProject, onSaveCurrent }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [gitOn, setGitOn] = useState(() => gitEnabled());
 
   const refresh = async () => {
     if (!projectPath) {
@@ -500,9 +503,56 @@ function GitPanel({ projectPath, onReloadProject, onSaveCurrent }: {
     </div>
   );
 
+  const gitSwitch = (
+    <div className="set-tool-card">
+      <div className="set-tool-head">
+        <div>
+          <strong>{t("Git 版本管理")}</strong>
+          <span>
+            {gitOn
+              ? t("现在是开的：每本书一个本机仓库，存一版才留一版。")
+              : t("现在是关的：不建仓库、不留历史，书不会越写越占地方。默认关闭。")}
+          </span>
+        </div>
+        <button
+          className={`set-switch${gitOn ? " on" : ""}`}
+          role="switch"
+          aria-checked={gitOn}
+          aria-label={t("Git 版本管理")}
+          onClick={() => {
+            const next = !gitOn;
+            setGitOn(next);
+            setGitEnabled(next);
+          }}
+        >
+          <i />
+        </button>
+      </div>
+      <p className="set-hint-line">
+        {t("关掉只是不再新增版本，已有的 .git 目录不会自动删；要清历史得去书的目录里手动删 .git。")}
+      </p>
+    </div>
+  );
+
+  if (!gitOn) {
+    return (
+      <div className="set-section">
+        <div className="set-hero">
+          <div>
+            <span className="set-kicker">{t("版本与回档")}</span>
+            <h2>{t("版本管理关着")}</h2>
+            <p>{t("逐次存档对写小说不是刚需，仓库攒久了能有好几个 G。要回档时再打开。")}</p>
+          </div>
+        </div>
+        {gitSwitch}
+      </div>
+    );
+  }
+
   if (!projectPath) {
     return (
       <div className="set-section">
+        {gitSwitch}
         <div className="set-hero">
           <div>
             <span className="set-kicker">{t("版本与回档")}</span>
@@ -520,6 +570,7 @@ function GitPanel({ projectPath, onReloadProject, onSaveCurrent }: {
   if (!status.isRepo) {
     return (
       <div className="set-section">
+        {gitSwitch}
         <div className="set-hero">
           <div>
             <span className="set-kicker">{t("版本与回档")}</span>
@@ -547,6 +598,7 @@ function GitPanel({ projectPath, onReloadProject, onSaveCurrent }: {
 
   return (
     <div className="set-section">
+      {gitSwitch}
       <div className="set-hero">
         <div>
           <span className="set-kicker">{t("版本与回档")}</span>
@@ -649,7 +701,7 @@ function GitPanel({ projectPath, onReloadProject, onSaveCurrent }: {
 }
 
 function AboutPanel({ language }: { language: UiLanguage }) {
-  const [version, setVersion] = useState("2.6");
+  const [version, setVersion] = useState("2.8.1");
   const [copied, setCopied] = useState(false);
   const [treasure, setTreasure] = useState(false);
   useEffect(() => {
@@ -702,7 +754,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
       ? "appearance"
       : (props.initialSection ?? "appearance"),
   );
-  const [version, setVersion] = useState("2.6");
+  const [aiOn, setAiOn] = useAiEnabled();
+  const [version, setVersion] = useState("2.8.1");
   useEffect(() => {
     getVersion().then((v) => setVersion(formatVersion(v))).catch(() => {});
   }, []);
@@ -1044,6 +1097,28 @@ export function SettingsDialog(props: SettingsDialogProps) {
                       {props.bgPath && <button className="btn btn-ghost btn-xs" onClick={props.onClearBg}>{t("清除")}</button>}
                     </div>
                   </Row>
+                </div>
+
+                <div className="set-group set-ai-group">
+                  <div className="set-subhead">
+                    <h3>{t("AI 改写")}</h3>
+                    <em className="set-inline-note">{t("本地 · 可关闭")}</em>
+                  </div>
+                  <p className="set-note">
+                    {t("长按（电脑端右键）选出文字，气泡里会多一颗「AI 改写」。模型跑在本机，正文不联网；模型文件不随安装包分发，软件体积不变。")}
+                  </p>
+                  <Row label={t("气泡里显示")} note={t("关掉后选区气泡不再出现这一项")}>
+                    <Switch on={aiOn} onClick={() => setAiOn(!aiOn)} label={t("气泡里显示 AI 改写")} />
+                  </Row>
+                  <div className="set-ai-model">
+                    <span>
+                      <b>{AI_MODEL.name}</b>
+                      <em>
+                        {AI_MODEL.base} · {AI_MODEL.quant} · 约 {(AI_MODEL.sizeMb / 1024).toFixed(1)}GB
+                      </em>
+                    </span>
+                    <strong className="set-ai-state">{t("未安装")}</strong>
+                  </div>
                 </div>
 
                 {isPhone && (

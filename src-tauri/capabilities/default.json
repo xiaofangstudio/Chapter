@@ -13,6 +13,8 @@
     "core:window:allow-unmaximize",
     "core:window:allow-is-maximized",
     "dialog:default",
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-write-text",
     "opener:default",
     "sharekit:default",
     "stt:default"

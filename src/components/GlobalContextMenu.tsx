@@ -29,6 +29,8 @@ export function GlobalContextMenu() {
     const openTextMenu = (event: MouseEvent) => {
       const el = editableTarget(event.target);
       if (!el) return;
+      // 正文编辑器自己画选区气泡和两端手柄，这里不再抢一份系统式菜单盖上去
+      if ((event.target as HTMLElement | null)?.closest?.("[data-own-context]")) return;
       event.preventDefault();
       const read = () => {
         if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {

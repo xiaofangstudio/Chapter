@@ -25,6 +25,7 @@ import { countWords, countWordsChunked, escapeHtml, fmtNumber, fmtTime, fmtWords
 import { fmtDateTime, t, tf } from "../lib/i18n";
 import { isUntitledChapter, UNTITLED_CHAPTER } from "../lib/numbering";
 import { api, errText } from "../lib/api";
+import { AI_MODEL, AI_STYLES, useAiEnabled } from "../lib/aiPref";
 import { recallScroll, rememberScroll } from "../lib/viewMemory";
 import {
   addIgnore,
@@ -52,6 +53,21 @@ export interface EditorHandle {  flush: () => string;
   wordCount: () => number;
   insertText: (text: string) => void;
   focus: () => void;
+}
+
+/**
+ * 纯文本落成稿纸段落：段落之间本来就有一个空行/缩进，
+ * 所以外部连续多个空行一律只当作一个段落分隔，不再生成空段落。
+ */
+function paragraphsHtml(text: string): string {
+  const blocks = text.replace(/\r\n?/g, "\n").split(/\n{2,}/);
+  const parts: string[] = [];
+  for (const block of blocks) {
+    const body = block.replace(/^\n+|\n+$/g, "");
+    if (!body.trim()) continue;
+    parts.push(`<p>${escapeHtml(body).replace(/\n/g, "<br>")}</p>`);
+  }
+  return parts.join("") || "<p><br></p>";
 }
 
 type FontChoice = "song" | "hei" | "kai" | "fang" | "custom";
@@ -163,6 +179,7 @@ export function Editor({
   openToolsSignal,
 }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
+  const aiTextRef = useRef("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const syncTimer = useRef<number | undefined>(undefined);
   const autoSaveTimer = useRef<number | undefined>(undefined);
@@ -170,6 +187,7 @@ export function Editor({
   const recountTimer = useRef<number | undefined>(undefined);
   const recountGeneration = useRef(0);
   const lastMd = useRef(body);
+  const sentMd = useRef(body);
   const lastWords = useRef(chapter.words || 0);
   const onBodyRef = useRef(onBody);
   onBodyRef.current = onBody;
@@ -411,6 +429,7 @@ export function Editor({
     if (!el) return;
     el.innerHTML = mdToHtml(body);
     lastMd.current = body;
+    sentMd.current = body;
     lastWords.current = chapter.words || 0;
     setEmpty(!body.trim());
     if (!chapter.words && body) {
@@ -442,7 +461,11 @@ export function Editor({
     const md = htmlToMd(clean);
     lastMd.current = md;
     lastWords.current = countWords(md);
-    if (notify) onBodyRef.current(md);
+    // 只是划选区、弹气泡时也会走到这里；内容没变就别惊动上层去标「未保存」。
+    if (notify && md !== sentMd.current) {
+      sentMd.current = md;
+      onBodyRef.current(md);
+    }
     return md;
   };
 
@@ -486,11 +509,7 @@ export function Editor({
           sel?.removeAllRanges();
           sel?.addRange(range);
         }
-        const blocks = text
-          .trim()
-          .split(/\n{2,}/)
-          .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
-          .join("");
+        const blocks = paragraphsHtml(text);
         document.execCommand("insertHTML", false, blocks);
         setEmpty(false);
         scheduleAutoSave();
@@ -1204,21 +1223,589 @@ export function Editor({
     return () => unlisten?.();
   }, [voiceSetup]);
 
+  // 手机端自绘选区气泡：原生 ActionMode 那几个剪切/复制 + Ctrl 快捷键太丑，也不好按。
+  const [selBar, setSelBar] = useState<{ top: number; left: number } | null>(null);
+  const selBarRef = useRef<HTMLDivElement>(null);
+  // 选区两端的拖拽手柄：按住能往外拉/往里收，像系统原生的那两条
+  const [selHandles, setSelHandles] = useState<{ sx: number; sy: number; sh: number; ex: number; ey: number; eh: number } | null>(null);
+
+  // AI 改写：气泡里第五项，设置里能关；模型文件不随安装包走。
+  const [aiOn] = useAiEnabled();
+  const [aiSheet, setAiSheet] = useState(false);
+  const [aiStyle, setAiStyle] = useState<string>("keep");
+
+  // 气泡宽度是自适应的，渲染出来再按真实宽度往屏幕里收一次，别把「复制」顶出左边
+  useEffect(() => {
+    if (!selBar) return;
+    const el = selBarRef.current;
+    if (!el) return;
+    const half = el.offsetWidth / 2 + 8;
+    const left = Math.min(Math.max(selBar.left, half), window.innerWidth - half);
+    if (Math.abs(left - selBar.left) > 1) setSelBar({ top: selBar.top, left });
+  }, [selBar]);
+  const [clipTip, setClipTip] = useState("");
+  const clipTipTimer = useRef<number | undefined>(undefined);
+
+  const flashClip = (text: string) => {
+    setClipTip(text);
+    window.clearTimeout(clipTipTimer.current);
+    clipTipTimer.current = window.setTimeout(() => setClipTip(""), 1600);
+  };
+
+  const placeSelBar = (range: Range) => {
+    const rect = range.getBoundingClientRect();
+    const half = 158;
+    const left = Math.min(Math.max(rect.left + rect.width / 2, half + 8), window.innerWidth - half - 8);
+    const top = Math.max(rect.top - 52, 60);
+    setSelBar({ top, left });
+    // 手柄落在选区首行左端、末行右端，跟着选区实时走
+    const rects = range.getClientRects();
+    const first = rects[0] ?? rect;
+    const last = rects[rects.length - 1] ?? first;
+    const clampX = (v: number) => Math.min(Math.max(v, 14), window.innerWidth - 14);
+    setSelHandles({
+      sx: clampX(first.left),
+      sy: first.top,
+      sh: Math.max(first.height, 16),
+      ex: clampX(last.right),
+      ey: last.top,
+      eh: Math.max(last.height, 16),
+    });
+  };
+
+  /** 手指/鼠标所在位置对应的字符点，不扩词，拖手柄时按字走 */
+  const caretAt = (x: number, y: number): { node: Node; offset: number } | null => {
+    const el = bodyRef.current;
+    if (!el) return null;
+    const doc = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    };
+    // 手柄和气泡就压在字符上，命中的会是它们自己；取点前先让它们隐身，取完立刻恢复
+    const overlays = Array.from(document.querySelectorAll<HTMLElement>(".sel-quick, .sel-handle"));
+    overlays.forEach((o) => (o.style.visibility = "hidden"));
+    let r: Range | null = null;
+    let fallback: { offsetNode: Node; offset: number } | null = null;
+    try {
+      r = doc.caretRangeFromPoint?.(x, y) ?? null;
+      if (!r) fallback = doc.caretPositionFromPoint?.(x, y) ?? null;
+    } finally {
+      overlays.forEach((o) => (o.style.visibility = ""));
+    }
+    let node: Node | null = r ? r.startContainer : null;
+    let offset = r ? r.startOffset : 0;
+    if (!node && fallback) {
+      node = fallback.offsetNode;
+      offset = fallback.offset;
+    }
+    if (!node || !el.contains(node)) return null;
+    if (node.nodeType !== Node.TEXT_NODE) {
+      const host = (node as Element).closest?.("p, h2, h3, blockquote, li") ?? node;
+      if (host !== node) return { node: host, offset: 0 };
+      return null;
+    }
+    const len = (node.textContent ?? "").length;
+    return { node, offset: Math.min(Math.max(offset, 0), len) };
+  };
+
+  const startHandleDrag = (end: "start" | "end") => (e: React.SyntheticEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const cur = sel.getRangeAt(0);
+    if (cur.collapsed) return;
+    const anchor =
+      end === "start"
+        ? { node: cur.endContainer, offset: cur.endOffset }
+        : { node: cur.startContainer, offset: cur.startOffset };
+    const move = (cx: number, cy: number) => {
+      const p = caretAt(cx, cy);
+      if (!p) return;
+      // 拖过头时两端自动对调，跟系统选区一样，不会卡住不动
+      const probe = document.createRange();
+      probe.setStart(anchor.node, anchor.offset);
+      probe.collapse(true);
+      let cmp = 0;
+      try {
+        cmp = probe.comparePoint(p.node, p.offset);
+      } catch {
+        cmp = end === "start" ? 1 : -1;
+      }
+      const before = cmp >= 0 ? anchor : p;
+      const after = cmp >= 0 ? p : anchor;
+      if (before.node === after.node && before.offset === after.offset) return;
+      const r = document.createRange();
+      try {
+        r.setStart(before.node, before.offset);
+        r.setEnd(after.node, after.offset);
+      } catch {
+        return;
+      }
+      if (r.collapsed) return;
+      const s = window.getSelection();
+      s?.removeAllRanges();
+      s?.addRange(r);
+      placeSelBar(r);
+    };
+    const onTouchMove = (ev: TouchEvent) => {
+      ev.preventDefault();
+      const t = ev.touches[0];
+      if (t) move(t.clientX, t.clientY);
+    };
+    const onMouseMove = (ev: MouseEvent) => move(ev.clientX, ev.clientY);
+    const finish = () => {
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", finish);
+      window.removeEventListener("touchcancel", finish);
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", finish);
+    };
+    window.addEventListener("touchmove", onTouchMove, { passive: false });
+    window.addEventListener("touchend", finish);
+    window.addEventListener("touchcancel", finish);
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", finish);
+  };
+
+  // 气泡收了，手柄跟着收
+  useEffect(() => {
+    if (!selBar) setSelHandles(null);
+  }, [selBar]);
+
+  const wordRangeAt = (x: number, y: number): Range | null => {
+    const el = bodyRef.current;
+    if (!el) return null;
+    const doc = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    };
+    let range = doc.caretRangeFromPoint?.(x, y) ?? null;
+    if (!range) {
+      const pos = doc.caretPositionFromPoint?.(x, y);
+      if (pos) {
+        range = document.createRange();
+        range.setStart(pos.offsetNode, pos.offset);
+      }
+    }
+    if (!range) return null;
+    const node = range.startContainer;
+    if (!el.contains(node)) return null;
+    if (node.nodeType !== Node.TEXT_NODE) {
+      // 点在空段落或图片上：整段选中
+      const host = (node as Element).closest?.("p, h2, h3, blockquote, li") ?? node;
+      const r = document.createRange();
+      r.selectNodeContents(host);
+      return r;
+    }
+    const text = node.textContent ?? "";
+    const wordy = (c: string) => /[\p{L}\p{N}_]/u.test(c);
+    let start = range.startOffset;
+    let end = range.startOffset;
+    let guard = 0;
+    while (start > 0 && wordy(text[start - 1]) && guard++ < 6) start--;
+    guard = 0;
+    while (end < text.length && wordy(text[end]) && guard++ < 6) end++;
+    if (start === end) {
+      start = 0;
+      end = text.length;
+    }
+    const r = document.createRange();
+    r.setStart(node, start);
+    r.setEnd(node, end);
+    return r;
+  };
+
+  const onBodyContextMenu = (e: React.MouseEvent) => {
+    // 电脑端和手机一样：右键/长按都出自绘气泡，不再走 WebView 自带菜单。
+    e.preventDefault();
+    if (voiceActiveRef.current) return;
+    const sel = window.getSelection();
+    const el = bodyRef.current;
+    if (!sel || !el) return;
+    if (sel.rangeCount > 0 && !sel.isCollapsed && el.contains(sel.getRangeAt(0).startContainer)) {
+      placeSelBar(sel.getRangeAt(0));
+      return;
+    }
+    const range = wordRangeAt(e.clientX, e.clientY);
+    if (!range) {
+      setSelBar(null);
+      return;
+    }
+    sel.removeAllRanges();
+    sel.addRange(range);
+    placeSelBar(range);
+  };
+
+  const selSelectedText = () => {
+    const sel = window.getSelection();
+    const el = bodyRef.current;
+    if (!sel || !el || sel.rangeCount === 0 || sel.isCollapsed) return "";
+    if (!el.contains(sel.getRangeAt(0).startContainer)) return "";
+    return sel.toString();
+  };
+
+  const writeClipboard = async (text: string) => {
+    try {
+      const clip = await import("@tauri-apps/plugin-clipboard-manager");
+      await clip.writeText(text);
+      return true;
+    } catch {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
+
+  const readClipboard = async (): Promise<string | null> => {
+    try {
+      const clip = await import("@tauri-apps/plugin-clipboard-manager");
+      const text = await clip.readText();
+      return text ?? null;
+    } catch {
+      try {
+        return await navigator.clipboard.readText();
+      } catch {
+        return null;
+      }
+    }
+  };
+
+  const selCopy = async () => {
+    const text = selSelectedText();
+    setSelBar(null);
+    if (!text) return;
+    if ((await writeClipboard(text)) === false) flashClip(t("复制失败，请再试一次"));
+  };
+
+  const selCut = async () => {
+    const text = selSelectedText();
+    if (!text) {
+      setSelBar(null);
+      return;
+    }
+    const ok = await writeClipboard(text);
+    document.execCommand("delete");
+    setSelBar(null);
+    handleInput();
+    if (!ok) flashClip(t("复制失败，只删掉了选中的字"));
+  };
+
+  const selPaste = async () => {
+    setSelBar(null);
+    const text = await readClipboard();
+    if (text) insertPlain(text);
+    else flashClip(t("没读到剪贴板内容"));
+  };
+
+  const selAll = () => {
+    const el = bodyRef.current;
+    if (!el) return;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    placeSelBar(range);
+  };
+
+  const openAiSheet = () => {
+    if (!selSelectedText()) return;
+    aiTextRef.current = selSelectedText();
+    // 先把键盘收掉，不然抽屉会被键盘顶到看不见的地方
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setSelBar(null);
+    setAiSheet(true);
+  };
+
+  const runAiRewrite = () => {
+    setAiSheet(false);
+    flashClip(`${AI_MODEL.name} 还没装好（${AI_MODEL.sizeMb}MB），下载接上后就能改这一段。`);
+  };
+
+  // 任意按键（含 Esc / Ctrl+C）先把气泡收掉，别让它挡在稿纸上。
+  useEffect(() => {
+    if (!selBar) return;
+    const onKey = () => setSelBar(null);
+    const onDown = (e: MouseEvent) => {
+      if (isPhone) return; // 手机上交给 touchstart，避免和自绘长按抢同一次手势
+      const el = e.target as Element | null;
+      if (el?.closest?.(".sel-quick, .sel-handle")) return;
+      setSelBar(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("mousedown", onDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mousedown", onDown, true);
+    };
+  }, [selBar]);
+
+  useEffect(() => {
+    if (!isPhone) return;
+    const onSel = () => {
+      const text = selSelectedText();
+      if (!text) setSelBar(null);
+    };
+    const onTouch = (e: TouchEvent) => {
+      const el = bodyRef.current;
+      const target = e.target as Node | null;
+      if (el && target && !el.contains(target) && !(target as Element).closest?.(".sel-quick, .sel-handle")) setSelBar(null);
+    };
+    document.addEventListener("selectionchange", onSel);
+    document.addEventListener("touchstart", onTouch, true);
+    return () => {
+      document.removeEventListener("selectionchange", onSel);
+      document.removeEventListener("touchstart", onTouch, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPhone]);
+
+  // 原生长按会拉起 WebView 自己的 ActionMode（剪切/复制/粘贴 + Ctrl 标签），样式没法改。
+  // 手机上自己接管正文的触摸：轻点落光标、上下拖滚动、长按选词并弹自绘气泡。
+  useEffect(() => {
+    if (!isPhone) return;
+    // 正文可能是异步挂上来的，监听挂 document，命中时再判断是不是正文里的手指。
+    const inBody = (t: EventTarget | null) => {
+      const b = bodyRef.current;
+      return !!(b && t instanceof Node && b.contains(t));
+    };
+    let start: { x: number; y: number; t: number; top: number } | null = null;
+    let moved = false;
+    let timer = 0;
+    let lastY = 0;
+    let lastT = 0;
+    let speed = 0;
+    let raf = 0;
+
+    const stopFling = () => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    };
+
+    const fling = () => {
+      const box = scrollRef.current;
+      if (!box || Math.abs(speed) < 0.06) {
+        raf = 0;
+        return;
+      }
+      box.scrollTop -= speed * 12;
+      speed *= 0.9;
+      raf = requestAnimationFrame(fling);
+    };
+
+    const stop = () => {
+      window.clearTimeout(timer);
+      timer = 0;
+    };
+
+    const restoreSelect = () => {
+      const b = bodyRef.current;
+      if (b) (b.style as CSSStyleDeclaration & { webkitUserSelect?: string }).webkitUserSelect = "";
+    };
+
+    const onStart = (ev: TouchEvent) => {
+      if (!inBody(ev.target)) return;
+      if (voiceActiveRef.current || ev.touches.length !== 1) return;
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest?.(".fn-ref")) return;
+      // 长按期间先把原生选择关掉，系统 ActionMode 就不会抢在我们前面弹出来
+      const box0 = bodyRef.current;
+      if (box0) (box0.style as CSSStyleDeclaration & { webkitUserSelect?: string }).webkitUserSelect = "none";
+      const t = ev.touches[0];
+      start = { x: t.clientX, y: t.clientY, t: performance.now(), top: scrollRef.current?.scrollTop ?? 0 };
+      moved = false;
+      speed = 0;
+      lastY = t.clientY;
+      lastT = performance.now();
+      stopFling();
+      ev.preventDefault();
+      stop();
+      timer = window.setTimeout(() => {
+        timer = 0;
+        if (!start || moved) return;
+        const range = wordRangeAt(start.x, start.y);
+        if (!range) return;
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        placeSelBar(range);
+      }, 420);
+    };
+
+    const onMove = (ev: TouchEvent) => {
+      if (!start) return;
+      const t = ev.touches[0];
+      const dx = t.clientX - start.x;
+      const dy = t.clientY - start.y;
+      if (!moved && Math.hypot(dx, dy) > 8) {
+        moved = true;
+        stop();
+      }
+      if (!moved) return;
+      const box = scrollRef.current;
+      if (box) box.scrollTop = start.top - dy;
+      const now = performance.now();
+      const dt = Math.max(8, now - lastT);
+      speed = (t.clientY - lastY) / dt;
+      lastY = t.clientY;
+      lastT = now;
+      ev.preventDefault();
+    };
+
+    const onEnd = () => {
+      restoreSelect();
+      if (!start) return;
+      const s = start;
+      start = null;
+      stop();
+      if (moved) {
+        if (Math.abs(speed) > 0.06) raf = requestAnimationFrame(fling);
+        return;
+      }
+      const box = bodyRef.current;
+      if (performance.now() - s.t > 700) return;
+      const range = wordRangeAt(s.x, s.y);
+      if (!box || !range) return;
+      box.focus();
+      const caret = document.createRange();
+      caret.setStart(range.startContainer, range.startOffset);
+      caret.collapse(true);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(caret);
+      setSelBar(null);
+      window.setTimeout(openProofAtCaret, 0);
+    };
+
+    const onCancel = () => {
+      restoreSelect();
+      start = null;
+      stop();
+    };
+
+    document.addEventListener("touchstart", onStart, { passive: false });
+    document.addEventListener("touchmove", onMove, { passive: false });
+    document.addEventListener("touchend", onEnd);
+    document.addEventListener("touchcancel", onCancel);
+    // 长按在部分 WebView 上仍会拉起系统菜单，contextmenu 这一层再拦一次。
+    const onCtx = (ev: Event) => {
+      if (!inBody(ev.target)) return;
+      ev.preventDefault();
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) placeSelBar(sel.getRangeAt(0));
+    };
+    document.addEventListener("contextmenu", onCtx, true);
+    return () => {
+      document.removeEventListener("touchstart", onStart);
+      document.removeEventListener("touchmove", onMove);
+      document.removeEventListener("touchend", onEnd);
+      document.removeEventListener("touchcancel", onCancel);
+      document.removeEventListener("contextmenu", onCtx, true);
+      stop();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPhone]);
+
+  /**
+   * 往正文里落一段纯文本。
+   * 直接 insertHTML 一串 <p> 时，WebView 会顺手塞几个空段落进来，
+   * 粘一大段就变成一串空行；所以这里把光标所在的段落就地切成「前段 + 粘贴段 + 后段」。
+   */
+  const insertPlain = (text: string) => {
+    const el = bodyRef.current;
+    if (!el) return;
+    el.focus();
+    const lines = text
+      .replace(/\r\n?/g, "\n")
+      .split(/\n{2,}/)
+      .map((s) => s.replace(/^\n+|\n+$/g, ""))
+      .filter((s) => s.trim());
+    const sel = window.getSelection();
+    if (!lines.length) return;
+
+    const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+    if (range && el.contains(range.startContainer)) {
+      const anchor =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as Element)
+          : range.startContainer.parentElement;
+      const block = anchor?.closest("p, li, blockquote, h1, h2, h3");
+      if (block && block.parentElement && block !== el) {
+        const pre = document.createRange();
+        pre.setStart(block, 0);
+        pre.setEnd(range.startContainer, range.startOffset);
+        const post = document.createRange();
+        post.setStart(range.endContainer, range.endOffset);
+        if (block.lastChild) post.setEndAfter(block.lastChild);
+        else post.setEnd(block, 0);
+        const head = pre.toString();
+        const tail = post.toString();
+        const esc = (s: string) => escapeHtml(s).replace(/\n/g, "<br>");
+        const html = [
+          `<p>${esc(head + lines[0])}</p>`,
+          ...lines.slice(1, -1).map((p) => `<p>${esc(p)}</p>`),
+          `<p>${esc(lines[lines.length - 1] + tail)}</p>`,
+        ].join("");
+        const tmp = document.createElement("div");
+        tmp.innerHTML = html;
+        const parts = Array.from(tmp.children) as HTMLElement[];
+        const target = parts[parts.length - 1];
+        const offset = lines[lines.length - 1].length;
+        block.replaceWith(...Array.from(tmp.childNodes));
+        // 光标落在刚粘完那段之后，接着写就行
+        const caret = document.createRange();
+        caret.selectNodeContents(target);
+        caret.collapse(true);
+        let rest = offset;
+        const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+        let node: Node | null = walker.nextNode();
+        while (node) {
+          const len = node.textContent?.length ?? 0;
+          if (rest <= len) {
+            caret.setStart(node, rest);
+            break;
+          }
+          rest -= len;
+          node = walker.nextNode();
+        }
+        const live = window.getSelection();
+        live?.removeAllRanges();
+        live?.addRange(caret);
+        handleInput();
+        return;
+      }
+    }
+
+    document.execCommand("insertHTML", false, paragraphsHtml(text));
+    handleInput();
+  };
+
   const onPaste = (e: React.ClipboardEvent) => {
     e.preventDefault();
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
-    const html =
-      text
-        .split(/\n{2,}/)
-        .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
-        .join("") || "<p><br></p>";
-    document.execCommand("insertHTML", false, html);
+    insertPlain(text);
+  };
+
+  /** 手机底部常驻的撤回/回退：直接走 WebView 自己的编辑历史。 */
+  const execHistory = (cmd: "undo" | "redo") => {
+    const el = bodyRef.current;
+    if (!el) return;
+    el.focus();
+    try {
+      document.execCommand(cmd, false);
+    } catch {
+      /* 个别 WebView 不给撤消就走自己的输入同步，不弹任何东西 */
+    }
     handleInput();
   };
 
-  const commitTitle = (value: string) => {
-    window.clearTimeout(titleTimer.current);
+  const commitTitle = (value: string) => {    window.clearTimeout(titleTimer.current);
     titleTimer.current = window.setTimeout(() => onTitle(value.trim() || UNTITLED_CHAPTER), 380);
   };
 
@@ -1486,6 +2073,8 @@ export function Editor({
                 window.setTimeout(openProofAtCaret, 0);
               }}
               onPaste={onPaste}
+              data-own-context="1"
+              onContextMenu={onBodyContextMenu}
               onBlur={() => {
                 onSave();
               }}
@@ -1603,6 +2192,141 @@ export function Editor({
         <span className="grow" />
         <span style={{ color: "var(--text-4)" }}>Ctrl+S {t("保存")}</span>
       </footer>
+
+      {isPhone && (
+        <div className="editor-flipbar" role="toolbar" aria-label={t("撤回与回退")}>
+          <button
+            className="flip-btn"
+            title={t("撤回")}
+            aria-label={t("撤回")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => execHistory("undo")}
+          >
+            <Icon name="undo" size={19} />
+          </button>
+          <button
+            className="flip-btn"
+            title={t("回退")}
+            aria-label={t("回退")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => execHistory("redo")}
+          >
+            <Icon name="redo" size={19} />
+          </button>
+        </div>
+      )}
+
+      {selBar && selHandles && (
+        <>
+          <div
+            className="sel-handle"
+            data-handle="start"
+            aria-hidden="true"
+            style={{ left: selHandles.sx, top: selHandles.sy + selHandles.sh }}
+            onMouseDown={startHandleDrag("start")}
+            onTouchStart={startHandleDrag("start")}
+          >
+            <i />
+          </div>
+          <div
+            className="sel-handle"
+            data-handle="end"
+            aria-hidden="true"
+            style={{ left: selHandles.ex, top: selHandles.ey + selHandles.eh }}
+            onMouseDown={startHandleDrag("end")}
+            onTouchStart={startHandleDrag("end")}
+          >
+            <i />
+          </div>
+        </>
+      )}
+
+      {selBar && (
+        <div
+          className="sel-quick"
+          ref={selBarRef}
+          style={{ top: selBar.top, left: selBar.left }}
+          role="toolbar"
+          aria-label={t("选区操作")}
+          onMouseDown={(e) => e.preventDefault()}
+          onTouchStart={(e) => e.preventDefault()}
+        >
+          <button onClick={() => void selCopy()} title={t("复制")}>
+            <Icon name="copy" size={16} />
+            <span>{t("复制")}</span>
+          </button>
+          <button onClick={() => void selPaste()} title={t("粘贴")}>
+            <Icon name="paste" size={16} />
+            <span>{t("粘贴")}</span>
+          </button>
+          <button onClick={selAll} title={t("全选")}>
+            <Icon name="selectall" size={16} />
+            <span>{t("全选")}</span>
+          </button>
+          <button onClick={() => void selCut()} title={t("剪切")}>
+            <Icon name="cut" size={16} />
+            <span>{t("剪切")}</span>
+          </button>
+          {aiOn && (
+            <button className="sel-ai" onClick={openAiSheet} title={t("AI 改写")}>
+              <Icon name="spark" size={16} />
+              <span>{t("AI 改写")}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {aiSheet && (
+        <div
+          className="ai-sheet-layer"
+          onMouseDown={(e) => e.target === e.currentTarget && setAiSheet(false)}
+        >
+          <div className="ai-sheet" role="dialog" aria-modal="true" aria-label={t("AI 改写")}>
+            <header>
+              <div>
+                <b>{t("AI 改写")}</b>
+                <em>{AI_MODEL.name}</em>
+              </div>
+              <button className="icon-btn" aria-label={t("关闭")} onClick={() => setAiSheet(false)}>
+                <Icon name="close" size={15} />
+              </button>
+            </header>
+            <div className="ai-sheet-body">
+              <div className="ai-model-line">
+                <span className="ai-dot" />
+                <div>
+                  <b>{AI_MODEL.base}</b>
+                  <em>{AI_MODEL.quant} · {AI_MODEL.sizeMb}MB · {t("本地运行，正文不上传")}</em>
+                </div>
+              </div>
+              {aiTextRef.current && (
+                <p className="ai-snip">
+                  {aiTextRef.current.length > 88 ? `${aiTextRef.current.slice(0, 88)}…` : aiTextRef.current}
+                </p>
+              )}
+              <div className="ai-styles" role="group" aria-label={t("改写风格")}>
+                {AI_STYLES.map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    className={`ai-style${aiStyle === s.key ? " on" : ""}`}
+                    aria-pressed={aiStyle === s.key}
+                    onClick={() => setAiStyle(s.key)}
+                  >
+                    {t(s.label)}
+                  </button>
+                ))}
+              </div>
+              <p className="ai-note">{t("只改选中的这一段，前文和你的写法照旧。")}</p>
+            </div>
+            <footer>
+              <button className="btn btn-primary" onClick={runAiRewrite}>{t("改写这段")}</button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {isPhone && clipTip && <div className="sel-tip">{clipTip}</div>}
 
       {voiceSetup && (
         <div className="voice-setup-layer" onMouseDown={(e) => e.target === e.currentTarget && !voiceDownload && setVoiceSetup(null)}>
