@@ -1,0 +1,203 @@
+/* 更新提示条 / 全屏更新页 —— 只在这两处出现，不影响写作区 */
+
+.upd-tip {
+  position: fixed;
+  right: 18px;
+  bottom: 22px;
+  z-index: 640;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--surface, #fffdf8);
+  border: 1px solid var(--border, #e6ded0);
+  box-shadow: 0 18px 44px rgba(40, 28, 12, 0.16);
+  animation: updIn 220ms var(--ease-out, ease-out) both;
+}
+
+.upd-tip-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-right: 4px;
+}
+.upd-tip-txt b {
+  font-size: 13.5px;
+  color: var(--text, #231d16);
+}
+.upd-tip-txt span {
+  font-size: 11.5px;
+  color: var(--text-3, #8a8172);
+}
+
+.upd-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--accent, #c1682f);
+  transition: transform 90ms var(--ease-out, ease-out), filter 140ms;
+}
+.upd-btn:active {
+  transform: scale(0.95);
+}
+.upd-btn.ghost {
+  color: var(--text-2, #6c6455);
+  background: transparent;
+  border: 1px solid var(--border, #e6ded0);
+}
+.upd-btn.primary.big {
+  height: 42px;
+  padding: 0 26px;
+  font-size: 14px;
+}
+.upd-btn:disabled {
+  opacity: 0.55;
+}
+
+/* 全屏更新页 */
+.upd-page {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(1200px 600px at 20% 0%, rgba(193, 104, 47, 0.12), transparent 60%),
+    rgba(28, 22, 16, 0.42);
+  backdrop-filter: blur(10px);
+  animation: updFade 200ms ease-out both;
+}
+
+.upd-card {
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  padding: 30px 30px 24px;
+  border-radius: 24px;
+  background: var(--surface, #fffdf8);
+  border: 1px solid var(--border, #e6ded0);
+  box-shadow: 0 40px 90px rgba(20, 14, 6, 0.3);
+  animation: updUp 260ms var(--ease-out, ease-out) both;
+}
+
+.upd-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--accent, #c1682f);
+  background: color-mix(in srgb, var(--accent, #c1682f) 12%, transparent);
+}
+
+.upd-card h1 {
+  margin: 14px 0 6px;
+  font-size: 26px;
+  letter-spacing: -0.01em;
+  color: var(--text, #231d16);
+}
+.upd-card h1 span {
+  color: var(--accent, #c1682f);
+}
+.upd-sub {
+  margin: 0 0 18px;
+  font-size: 12.5px;
+  color: var(--text-3, #8a8172);
+}
+
+.upd-notes {
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--hover, #f7f1e6);
+  color: var(--text-2, #4d4638);
+  font-size: 13.5px;
+  line-height: 1.75;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+.upd-notes p {
+  margin: 0 0 6px;
+}
+.upd-notes p:last-child {
+  margin-bottom: 0;
+}
+
+.upd-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+  font-size: 12.5px;
+  color: var(--text-2, #4d4638);
+}
+.upd-spin {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent, #c1682f) 30%, transparent);
+  border-top-color: var(--accent, #c1682f);
+  animation: updSpin 700ms linear infinite;
+}
+.upd-ok {
+  margin-top: 18px;
+  font-size: 12.5px;
+  color: #2f7a4a;
+}
+.upd-err {
+  margin-top: 18px;
+  font-size: 12.5px;
+  color: #b4483a;
+}
+
+.upd-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 24px;
+  flex-wrap: wrap;
+}
+
+@keyframes updIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes updFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes updUp {
+  from { opacity: 0; transform: translateY(18px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes updSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 820px) {
+  .upd-tip {
+    left: 12px;
+    right: 12px;
+    bottom: calc(12px + var(--safe-bottom, 0px));
+  }
+  .upd-card {
+    padding: 24px 20px 20px;
+    border-radius: 20px;
+  }
+  .upd-card h1 {
+    font-size: 22px;
+  }
+  .upd-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .upd-btn.primary.big {
+    width: 100%;
+  }
+}

@@ -72,12 +72,15 @@ const PRESETS: { id: string; label: string; opts: PrintOptions }[] = [
     opts: {
       ...DEFAULT_OPTS,
       paper: "A4",
-      margin: "wide",
+      margin: "normal",
       fontSize: 12,
-      lineHeight: 2,
+      lineHeight: 1.75,
+      indent: 2,
       blankFirst: false,
       blankLast: false,
       toc: false,
+      titlePage: true,
+      pageNumbers: true,
     },
   },
   {
@@ -100,6 +103,28 @@ const MARGIN: Record<PrintOptions["margin"], [number, number]> = {
 };
 
 const PT = 1.3333;
+
+type ExportFormat = "pdf" | "word" | "html" | "md" | "txt" | "epub";
+
+const FORMAT_LABEL: Record<ExportFormat, string> = {
+  pdf: "PDF",
+  word: "Word",
+  html: "HTML",
+  md: "Markdown",
+  txt: "纯文本",
+  epub: "EPUB",
+};
+
+/* 导出中心和 Penna 的「导出」页保持同一套说法：格式就是结果长什么样，
+   不按软件名分组，免得用户先翻译一遍自己要的是什么。 */
+const EXPORT_FORMATS: { key: ExportFormat; label: string; hint: string; icon: string }[] = [
+  { key: "pdf", label: "PDF", hint: "按页排好，谁打开都一样", icon: "file" },
+  { key: "word", label: "Word", hint: "docx，投稿和编辑都认", icon: "edit" },
+  { key: "html", label: "网页", hint: "单个 HTML，浏览器直接看", icon: "export" },
+  { key: "md", label: "Markdown", hint: "带标题层级，进笔记和 Git", icon: "typeT" },
+  { key: "txt", label: "纯文本", hint: "不带任何标记，贴哪都行", icon: "file" },
+  { key: "epub", label: "EPUB", hint: "电子书，阅读器直接翻", icon: "book" },
+];
 
 function plain(line: string): string {
   return line
@@ -204,16 +229,29 @@ export function PrintStudio({
   target: initialTarget,
   initialChapter,
   coverSrc,
+  preset,
+  autoExport,
+  openCenter,
   onClose,
 }: {
   project: Project;
   target: PrintTarget;
   initialChapter?: string;
   coverSrc?: string;
+  /** 投稿稿：A4、宋体小四、1.5 倍行距、首行缩进两字、章标题另起一页。 */
+  preset?: "submit";
+  /** 进来就直接走一次导出，适合「投稿稿」这种不需要调参数的一键流程。 */
+  autoExport?: boolean;
+  /** 进来先把导出中心弹出来：从「导出」入口直接进排版台时用。 */
+  openCenter?: boolean;
   onClose: () => void;
 }) {
   const [target, setTarget] = useState<PrintTarget>(initialTarget);
   const [opts, setOpts] = useState<PrintOptions>(() => {
+    if (preset === "submit") {
+      const submit = PRESETS.find((p) => p.id === "submit-a4");
+      if (submit) return { ...submit.opts };
+    }
     try {
       const raw = localStorage.getItem("chapter.printPreset");
       if (raw) return { ...DEFAULT_OPTS, ...(JSON.parse(raw) as Partial<PrintOptions>) };
@@ -239,6 +277,20 @@ export function PrintStudio({
   const [doneOk, setDoneOk] = useState(false);
   const [presetSaved, setPresetSaved] = useState(false);
   const [mobilePane, setMobilePane] = useState<"preview" | "settings">("preview");
+  /* 导出中心：格式 × 范围 × 拆卷。默认整本，进面板就能直接点一个格式出稿。 */
+  const [exOpen, setExOpen] = useState(false);
+  const [exScope, setExScope] = useState<"book" | "volume" | "range" | "chapter">("book");
+  const [exVol, setExVol] = useState(() => project.outline.volumes[0]?.title ?? "");
+  const [exFrom, setExFrom] = useState(
+    () => project.outline.volumes[0]?.chapters[0]?.id ?? "",
+  );
+  const [exTo, setExTo] = useState(() => {
+    const vols = project.outline.volumes;
+    const last = vols[vols.length - 1]?.chapters ?? [];
+    return last[last.length - 1]?.id ?? "";
+  });
+  const [exSplit, setExSplit] = useState(false);
+  const [exNote, setExNote] = useState("");
 
   const chapters = useMemo(
     () =>
@@ -375,49 +427,47 @@ export function PrintStudio({
     }
   };
 
-  const buildBlocks = (scope: "chapter" | "book" = previewScope): PrintBlock[] => {
+  /* 排版块只和「哪些章、带不带前后副文本」有关，和具体导出成什么格式无关。
+     导出中心按卷拆、按区间挑章时都复用这一份，保证每种格式排出来是同一本书。 */
+  const blocksFor = (
+    list: { id: string; title: string; volume: string; body: string }[],
+    matter = true,
+  ): PrintBlock[] => {
     const out: PrintBlock[] = [];
     out.push({ kind: "title", text: project.meta.title || "未命名" });
     out.push({ kind: "author", text: project.meta.author || "" });
-    if (scope === "chapter" && focused) {
-      out.push({ kind: "heading", text: focused.title });
-      for (const img of images[focused.id] ?? []) {
-        out.push({ kind: "image", src: img.src, width: img.width, height: img.height });
-      }
-      out.push(...mdBlocks(focused.body));
-      return out;
-    }
-    if (opts.includeMatter && project.meta.frontMatter?.trim()) {
+    if (matter && opts.includeMatter && project.meta.frontMatter?.trim()) {
       out.push({ kind: "heading", text: t("前言") });
       out.push(...mdBlocks(project.meta.frontMatter));
       out.push({ kind: "pagebreak" });
     }
     let firstChapter = true;
-    project.outline.volumes.forEach((v) => {
-      const list = v.chapters;
-      if (!list.length) return;
-      if (v.title && v.title !== t("正文")) {
-        out.push({ kind: "kicker", text: v.title });
+    let lastVol: string | null = null;
+    for (const c of list) {
+      if (c.volume !== lastVol) {
+        if (c.volume && c.volume !== t("正文")) out.push({ kind: "kicker", text: c.volume });
+        lastVol = c.volume;
       }
-      list.forEach((c) => {
-        out.push({
-          kind: "heading",
-          text: c.title,
-          pageBreak: opts.chapterBreak && !firstChapter,
-        });
-        firstChapter = false;
-        for (const img of images[c.id] ?? []) {
-          out.push({ kind: "image", src: img.src, width: img.width, height: img.height });
-        }
-        out.push(...mdBlocks(project.bodies[c.id] ?? ""));
+      out.push({
+        kind: "heading",
+        text: c.title,
+        pageBreak: opts.chapterBreak && !firstChapter,
       });
-    });
-    if (opts.includeMatter && project.meta.backMatter?.trim()) {
+      firstChapter = false;
+      for (const img of images[c.id] ?? []) {
+        out.push({ kind: "image", src: img.src, width: img.width, height: img.height });
+      }
+      out.push(...mdBlocks(c.body));
+    }
+    if (matter && opts.includeMatter && project.meta.backMatter?.trim()) {
       out.push({ kind: "heading", text: t("后记"), pageBreak: true });
       out.push(...mdBlocks(project.meta.backMatter));
     }
     return out;
   };
+
+  const buildBlocks = (scope: "chapter" | "book" = previewScope): PrintBlock[] =>
+    blocksFor(scope === "chapter" && focused ? [focused] : chapters, scope === "book");
 
   const exportNow = async () => {
     if (busy) return;
@@ -481,10 +531,165 @@ export function PrintStudio({
     }
   };
 
+  /* ── 导出中心：格式 × 范围 × 拆卷 ── */
+  const exScopeRows = () => {
+    if (exScope === "chapter") return focused ? [focused] : [];
+    if (exScope === "volume") return chapters.filter((c) => c.volume === exVol);
+    if (exScope === "range") {
+      const a = chapters.findIndex((c) => c.id === exFrom);
+      const b = chapters.findIndex((c) => c.id === exTo);
+      if (a < 0 || b < 0) return [];
+      const [s, e] = a <= b ? [a, b] : [b, a];
+      return chapters.slice(s, e + 1);
+    }
+    return chapters;
+  };
+
+  const exScopeLabel = () => {
+    if (exScope === "chapter") return focused?.title ?? "当前章";
+    if (exScope === "volume") return exVol || "本卷";
+    if (exScope === "range") {
+      const a = chapters.find((c) => c.id === exFrom)?.title ?? "";
+      const b = chapters.find((c) => c.id === exTo)?.title ?? "";
+      return a === b ? a : `${a}–${b}`;
+    }
+    return "整本";
+  };
+
+  const runExport = async (format: ExportFormat) => {
+    if (busy) return;
+    const rows = exScopeRows();
+    if (!rows.length) {
+      setDoneOk(false);
+      setDone(t("这个范围里没有章节"));
+      return;
+    }
+    setBusy(true);
+    setDone("");
+    setExNote("");
+    try {
+      /* EPUB 走整本打包器，范围与拆卷对它没意义，先说清楚再出。 */
+      if (format === "epub") {
+        const baseName = `${safeName(project.meta.title)}.epub`;
+        if (IS_ANDROID_APP) {
+          const path = await api.exportBookToApp(project.path, "epub", baseName);
+          try {
+            await shareFile(`file://${path}`, { mimeType: "application/epub+zip", title: baseName });
+          } catch {
+            /* 分享面板打不开也不影响文件已经写进导出目录 */
+          }
+          setDoneOk(true);
+          setDone(path);
+        } else {
+          const dest = await saveDialog({
+            defaultPath: baseName,
+            filters: [{ name: "EPUB", extensions: ["epub"] }],
+          });
+          if (!dest) return;
+          await api.exportBook(project.path, "epub", dest);
+          setDoneOk(true);
+          setDone(dest);
+        }
+        return;
+      }
+
+      const groups: { key: string; rows: typeof rows; matter: boolean; cover: boolean }[] = [];
+      if (exSplit) {
+        const byVol = new Map<string, typeof rows>();
+        for (const c of rows) {
+          const key = c.volume || t("正文");
+          byVol.set(key, [...(byVol.get(key) ?? []), c]);
+        }
+        for (const [key, list] of byVol) groups.push({ key, rows: list, matter: false, cover: false });
+      } else {
+        const whole = exScope === "book";
+        groups.push({ key: exScopeLabel(), rows, matter: whole, cover: whole });
+      }
+
+      const ext = format === "word" ? "docx" : format;
+      const written: string[] = [];
+      /* 桌面一次导出多份时只选一个文件夹，别让人连点 N 次「另存为」。 */
+      let dir = "";
+      if (!IS_ANDROID_APP && groups.length > 1) {
+        const picked = await openDialog({
+          directory: true,
+          multiple: false,
+          title: t("选一个文件夹放这些文件"),
+        });
+        if (!picked || Array.isArray(picked)) return;
+        dir = picked;
+      }
+
+      for (const g of groups) {
+        const doc = {
+          ...opts,
+          title: g.cover
+            ? project.meta.title || "未命名"
+            : `${project.meta.title || "未命名"} · ${g.key}`,
+          author: project.meta.author || "",
+          cover: g.cover ? (coverSrc ?? "") : "",
+          blocks: blocksFor(g.rows, g.matter),
+        };
+        const name = `${safeName(project.meta.title)}_${safeName(g.key)}.${ext}`;
+        if (IS_ANDROID_APP) {
+          if (format === "pdf") {
+            const job = await api.printPrepareMobilePdf(doc, name);
+            await printPdfOnAndroid(job);
+            written.push(job.destPath);
+          } else {
+            written.push(await api.printExportToApp(doc, format, name));
+          }
+        } else if (dir) {
+          const path = `${dir}/${name}`;
+          await api.printExport(doc, path, format);
+          written.push(path);
+        } else {
+          const dest = await saveDialog({
+            defaultPath: name,
+            filters: [{ name: FORMAT_LABEL[format], extensions: [ext] }],
+          });
+          if (!dest) return;
+          await api.printExport(doc, dest, format);
+          written.push(dest);
+        }
+      }
+
+      setDoneOk(true);
+      setExOpen(false);
+      setDone(
+        written.length > 1
+          ? `${written[0]}  ${t("等")} ${written.length} ${t("个文件")}`
+          : written[0] ?? "",
+      );
+      if (IS_ANDROID_APP && written.length > 1) {
+        setDoneOk(true);
+      }
+    } catch (e) {
+      setDoneOk(false);
+      setDone(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /* 从「导出」直接进来时，先把导出中心亮出来，少一次找按钮。 */
+  useEffect(() => {
+    if (openCenter) setExOpen(true);
+  }, [openCenter]);
+
+  /* 「投稿稿」一键出稿：进来就把参数摆好，直接拉起保存 / 系统分享，不用在排版台里调。 */
+  useEffect(() => {
+    if (!autoExport) return;
+    const timer = window.setTimeout(() => {
+      void exportNow();
+    }, 600);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoExport]);
+
   const pageStyle = {
     width: sheetW,
-    height: ph * scale,
-    padding: `${padY}px ${padX}px`,
+    height: ph * scale,    padding: `${padY}px ${padX}px`,
     fontFamily: opts.font === "serif" ? "var(--font-serif)" : "var(--font-sans)",
     fontSize: previewFont,
     lineHeight: opts.lineHeight,
@@ -627,13 +832,12 @@ export function PrintStudio({
               Word
             </button>
           </div>
-          <button className="btn btn-primary btn-sm" onClick={() => void exportNow()} disabled={busy}>
-            <Icon name="download" size={14} />
-            {busy
-              ? t("正在排版导出…")
-              : `${t(previewScope === "book" ? "导出整本" : "导出当前章")} ${
-                  target === "pdf" ? "PDF" : "Word"
-                }`}
+          <button className="btn btn-ghost btn-sm ps-quick" onClick={() => void exportNow()} disabled={busy}>
+            {busy ? t("正在排版…") : t("快导")}
+          </button>
+          <button className="btn btn-primary btn-sm" onClick={() => setExOpen(true)} disabled={busy}>
+            <Icon name="export" size={14} />
+            {t("导出")}
           </button>
         </div>
       </header>
@@ -993,6 +1197,135 @@ export function PrintStudio({
           </p>
         </main>
       </div>
+
+      {exOpen && (
+        <div className="ps-ex-mask" onClick={() => !busy && setExOpen(false)}>
+          <div className="ps-ex" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+            <header className="ps-ex-head">
+              <div>
+                <span className="ps-ex-eyebrow">CHAPTER / EXPORT</span>
+                <h3>{t("导出")}</h3>
+              </div>
+              <button className="icon-btn" onClick={() => setExOpen(false)} title={t("关闭")}>
+                <Icon name="close" size={16} />
+              </button>
+            </header>
+
+            <section className="ps-ex-sec">
+              <h4>{t("选一种格式，点一下就开始")}</h4>
+              <div className="ps-ex-grid">
+                {EXPORT_FORMATS.map((f) => (
+                  <button
+                    key={f.key}
+                    className={`ps-ex-card${f.key === target ? " on" : ""}`}
+                    disabled={busy}
+                    onClick={() => void runExport(f.key)}
+                  >
+                    <span className="ps-ex-icon">
+                      <Icon name={f.icon as "file"} size={17} />
+                    </span>
+                    <b>{t(f.label)}</b>
+                    <em>{t(f.hint)}</em>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <section className="ps-ex-sec">
+              <h4>{t("导出范围")}</h4>
+              <div className="ps-ex-scope">
+                {(
+                  [
+                    ["book", "整本"],
+                    ["volume", "按卷"],
+                    ["range", "章节区间"],
+                    ["chapter", "当前章"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={exScope === key ? "on" : ""}
+                    onClick={() => {
+                      setExScope(key);
+                      setPreviewScope(key === "chapter" ? "chapter" : "book");
+                    }}
+                  >
+                    {t(label)}
+                  </button>
+                ))}
+              </div>
+
+              {exScope === "volume" && (
+                <label className="ps-row">
+                  <span>{t("哪一卷")}</span>
+                  <select value={exVol} onChange={(e) => setExVol(e.target.value)}>
+                    {project.outline.volumes.map((v) => (
+                      <option key={v.id} value={v.title}>
+                        {v.title} · {v.chapters.length} {t("章")}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {exScope === "range" && (
+                <div className="ps-ex-range">
+                  <select value={exFrom} onChange={(e) => setExFrom(e.target.value)}>
+                    {chapters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                  <span>{t("到")}</span>
+                  <select value={exTo} onChange={(e) => setExTo(e.target.value)}>
+                    {chapters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <label className="ps-check">
+                <input
+                  type="checkbox"
+                  checked={exSplit}
+                  onChange={(e) => setExSplit(e.target.checked)}
+                />
+                <span>{t("按卷拆成多个文件，每卷一份")}</span>
+              </label>
+
+              <p className="ps-hint">
+                {t("这次导出")} {exScopeRows().length} {t("章")} · {exScopeLabel()}
+                {exSplit ? ` · ${t("拆成")} ${new Set(exScopeRows().map((c) => c.volume)).size} ${t("个文件")}` : ""}
+              </p>
+              <p className="ps-hint">
+                {t("EPUB 固定整本，按阅读器分章；其余格式都按上面的排版设置出稿。")}
+              </p>
+            </section>
+
+            <footer className="ps-ex-foot">
+              <span className="ps-ex-meta">
+                {opts.paper} · {opts.fontSize}pt · {opts.lineHeight.toFixed(2)} ·{" "}
+                {opts.toc ? t("带目录") : t("无目录")} · {opts.pageNumbers ? t("有页码") : t("无页码")}
+              </span>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setExOpen(false);
+                  setMobilePane("settings");
+                }}
+              >
+                {t("改排版设置")}
+              </button>
+            </footer>
+
+            {exNote && <p className="ps-ex-note">{exNote}</p>}
+          </div>
+        </div>
+      )}
 
       {done && (
         <div className={`ps-done${doneOk ? "" : " bad"}`}>

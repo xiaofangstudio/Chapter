@@ -491,6 +491,12 @@ const FORMATS = [
     desc: "先排版再导出：纸张、字号、行距、分章、插图都自己定。",
     icon: "image" as const,
   },
+  {
+    id: "submit",
+    name: "投稿稿",
+    desc: "A4 宋体小四、1.5 倍行距、首行缩进两字，章标题另起一页，页码和字数都排好，交稿即用。",
+    icon: "export" as const,
+  },
 ];
 
 export function ExportDialog({
@@ -508,7 +514,7 @@ export function ExportDialog({
   kind?: "novel" | "comic";
   onClose: () => void;
   onExport: (format: string) => void;
-  onPrint?: (format: "pdf" | "word") => void;
+  onPrint?: (format: "pdf" | "word", preset?: "submit", auto?: boolean) => void;
 }) {
   const isComic = kind === "comic";
   const [format, setFormat] = useState(isComic ? "comic" : "epub");
@@ -531,14 +537,17 @@ export function ExportDialog({
           </button>
           <button className="btn btn-primary" onClick={() => {
             if (format === "print") onPrint?.(printTarget);
+            else if (format === "submit") onPrint?.(printTarget, "submit", true);
             else onExport(format);
           }}>
             <Icon name={format === "print" ? "edit" : "download"} size={15} />
             {format === "print"
               ? t("进入排版")
-              : isComic
-                ? "打开漫画导出"
-                : `导出 ${FORMATS.find((f) => f.id === format)?.name}`}
+              : format === "submit"
+                ? `一键生成 ${printTarget === "pdf" ? "PDF" : "Word"}`
+                : isComic
+                  ? "打开漫画导出"
+                  : `导出 ${FORMATS.find((f) => f.id === format)?.name}`}
           </button>
         </>
       }
@@ -600,8 +609,14 @@ export function ExportDialog({
             </div>
           )}
 
-          {format === "print" && (
+          {(format === "print" || format === "submit") && (
             <div className="print-target">
+              {format === "submit" && (
+                <div style={{ fontSize: 11, color: "var(--text-3)", lineHeight: 1.7, gridColumn: "1 / -1" }}>
+                  投稿稿按通用征稿要求排好：A4、宋体小四、1.5 倍行距、首行缩进两字、章标题另起一页，
+                  页码居中，标题页带书名与作者。选 Word 还能自己再改。
+                </div>
+              )}
               <button
                 className={`print-target-card${printTarget === "pdf" ? " on" : ""}`}
                 onClick={() => setPrintTarget("pdf")}

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { BookMeta, Chapter, Outline } from "../types";
 import { fmtWords } from "../lib/text";
 import { fmtDateTime, t } from "../lib/i18n";
@@ -531,17 +532,21 @@ export function BookIntroPage(props: Props) {
           )}
         </section>
 
-        <button
-          className="intro-fab"
-          disabled={!fabVolumeId || !props.onAddChapter}
-          title={comic ? t("在本卷新建一话") : t("在本卷新建一章")}
-          aria-label={comic ? t("在本卷新建一话") : t("在本卷新建一章")}
-          onClick={() => {
-            if (fabVolumeId) props.onAddChapter?.(fabVolumeId);
-          }}
-        >
-          <Icon name={comic ? "image" : "edit"} size={22} />
-        </button>
+        {/* 挂到 body 上：这页本身是滚动容器还带入场动画，留在里面 fixed 会跟着滚走。 */}
+        {createPortal(
+          <button
+            className="intro-fab"
+            disabled={!fabVolumeId || !props.onAddChapter}
+            title={comic ? t("在本卷新建一话") : t("在本卷新建一章")}
+            aria-label={comic ? t("在本卷新建一话") : t("在本卷新建一章")}
+            onClick={() => {
+              if (fabVolumeId) props.onAddChapter?.(fabVolumeId);
+            }}
+          >
+            <Icon name={comic ? "image" : "edit"} size={22} />
+          </button>,
+          document.body,
+        )}
 
         <section className="intro-catalog">
           <div className="intro-catalog-head">

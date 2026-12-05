@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, MutableRefObject } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
 import {
   checkPermission,
   installModel,
@@ -25,7 +26,8 @@ import { countWords, countWordsChunked, escapeHtml, fmtNumber, fmtTime, fmtWords
 import { fmtDateTime, t, tf } from "../lib/i18n";
 import { isUntitledChapter, UNTITLED_CHAPTER } from "../lib/numbering";
 import { api, errText } from "../lib/api";
-import { AI_MODEL, AI_STYLES, useAiEnabled } from "../lib/aiPref";
+import type { AiStatus } from "../lib/api";
+import { AI_MODEL, AI_STYLES, AI_EXPANDS, aiTrouble, readExpand, writeExpand, rewriteOpts, useAiEnabled } from "../lib/aiPref";
 import { recallScroll, rememberScroll } from "../lib/viewMemory";
 import {
   addIgnore,
@@ -250,6 +252,8 @@ export function Editor({
   const voiceStoppingRef = useRef(false);
   const voiceStartedAt = useRef(0);
   const voicePreviewRef = useRef<HTMLSpanElement | null>(null);
+  const voiceBufRef = useRef("");
+  const voicePaintRef = useRef(0);
   const voiceAnchorRef = useRef<HTMLSpanElement | null>(null);
   const voiceRangeRef = useRef<Range | null>(null);
   const voiceNoticeTimer = useRef<number | undefined>(undefined);
@@ -537,11 +541,16 @@ export function Editor({
           ? sel.anchorNode.parentElement
           : (sel.anchorNode as Element);
       if (!anchor || !el.contains(anchor)) return;
-      setFmt({
-        bold: !!anchor.closest("strong,b"),
-        italic: !!anchor.closest("em,i"),
-        quote: !!anchor.closest("blockquote"),
-      });
+      // 拖选时 selectionchange 一帧能来好几次；值没变就别 setState，
+      // 否则每动一下鼠标都要重渲染整篇正文，拖起来又黏又顿。
+      const nextBold = !!anchor.closest("strong,b");
+      const nextItalic = !!anchor.closest("em,i");
+      const nextQuote = !!anchor.closest("blockquote");
+      setFmt((prev) =>
+        prev.bold === nextBold && prev.italic === nextItalic && prev.quote === nextQuote
+          ? prev
+          : { bold: nextBold, italic: nextItalic, quote: nextQuote },
+      );
       if (focusMode && sel.isCollapsed) {
         const rect = sel.getRangeAt(0).getBoundingClientRect();
         const box = scrollRef.current;
@@ -894,8 +903,14 @@ export function Editor({
     if (!el) return;
     const span = voicePreviewRef.current;
     if (span?.isConnected) {
-      span.textContent = text;
+      // 识别中间结果一秒能来十几次，每次都改正文会反复重排几十万字的稿子——
+      // 按 120ms 合并一次，最后一次 final 由 insertVoiceFinal 直接落字。
+      voiceBufRef.current = text;
+      const now = performance.now();
       setEmpty(false);
+      if (now - voicePaintRef.current < 120) return;
+      voicePaintRef.current = now;
+      span.textContent = text;
       return;
     }
     const range = voiceCaretRange();
@@ -1229,10 +1244,28 @@ export function Editor({
   // 选区两端的拖拽手柄：按住能往外拉/往里收，像系统原生的那两条
   const [selHandles, setSelHandles] = useState<{ sx: number; sy: number; sh: number; ex: number; ey: number; eh: number } | null>(null);
 
+  // 查找替换：只作用于当前章，不走系统弹窗
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQ, setFindQ] = useState("");
+  const [replQ, setReplQ] = useState("");
+  const [findTotal, setFindTotal] = useState(0);
+  const [findAt, setFindAt] = useState(0);
+  const findInputRef = useRef<HTMLInputElement>(null);
+
   // AI 改写：气泡里第五项，设置里能关；模型文件不随安装包走。
   const [aiOn] = useAiEnabled();
   const [aiSheet, setAiSheet] = useState(false);
   const [aiStyle, setAiStyle] = useState<string>("keep");
+  const [aiExpand, setAiExpand] = useState<number>(readExpand);
+  const [aiNeed, setAiNeed] = useState(false);
+  // 真推理：模型装没装、正在流式吐字、这一轮的结果
+  const [aiInfo, setAiInfo] = useState<AiStatus | null>(null);
+  const [aiOut, setAiOut] = useState("");
+  const [aiPhase, setAiPhase] = useState<"idle" | "run" | "done">("idle");
+  const [aiErr, setAiErr] = useState("");
+  const [aiDl, setAiDl] = useState<{ got: number; total: number } | null>(null);
+  const aiRangeRef = useRef<Range | null>(null);
+  const aiBufRef = useRef("");
 
   // 气泡宽度是自适应的，渲染出来再按真实宽度往屏幕里收一次，别把「复制」顶出左边
   useEffect(() => {
@@ -1373,6 +1406,29 @@ export function Editor({
     if (!selBar) setSelHandles(null);
   }, [selBar]);
 
+  // 滚动、改窗口大小时，气泡和两端手柄跟着选区重新落位，不然一滚动就飘走
+  const selBarOn = !!selBar;
+  useEffect(() => {
+    if (!selBarOn) return;
+    let raf = 0;
+    const follow = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const s = window.getSelection();
+        if (s && s.rangeCount > 0 && !s.isCollapsed) placeSelBar(s.getRangeAt(0));
+      });
+    };
+    window.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", follow);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", follow, true);
+      window.removeEventListener("resize", follow);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selBarOn]);
+
   const wordRangeAt = (x: number, y: number): Range | null => {
     const el = bodyRef.current;
     if (!el) return null;
@@ -1414,6 +1470,100 @@ export function Editor({
     r.setStart(node, start);
     r.setEnd(node, end);
     return r;
+  };
+
+  // ---- 查找替换（当前章） ----
+  const collectHits = (q: string): Range[] => {
+    const el = bodyRef.current;
+    const out: Range[] = [];
+    if (!el || !q) return out;
+    const needle = q.toLowerCase();
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const text = node.textContent ?? "";
+      const lower = text.toLowerCase();
+      let i = lower.indexOf(needle);
+      while (i >= 0) {
+        const r = document.createRange();
+        r.setStart(node, i);
+        r.setEnd(node, i + needle.length);
+        out.push(r);
+        if (out.length >= 2000) return out;
+        i = lower.indexOf(needle, i + needle.length);
+      }
+      node = walker.nextNode();
+    }
+    return out;
+  };
+
+  const findStep = (dir: 1 | -1) => {
+    const hits = collectHits(findQ);
+    setFindTotal(hits.length);
+    if (!hits.length) {
+      setFindAt(0);
+      return;
+    }
+    let cur = -1;
+    const s = window.getSelection();
+    if (s && s.rangeCount > 0) {
+      const probe = s.getRangeAt(0);
+      cur = hits.findIndex((h) => {
+        try {
+          return probe.compareBoundaryPoints(Range.START_TO_START, h) === 0;
+        } catch {
+          return false;
+        }
+      });
+    }
+    const idx = cur < 0 ? (dir > 0 ? 0 : hits.length - 1) : (cur + dir + hits.length) % hits.length;
+    const r = hits[idx];
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+    const host = (r.startContainer.parentElement as HTMLElement | null) ?? null;
+    host?.scrollIntoView({ block: "center", behavior: "smooth" });
+    setFindAt(idx + 1);
+  };
+
+  const findReplaceOne = () => {
+    const q = findQ;
+    if (!q) return;
+    const s = window.getSelection();
+    if (!s || s.rangeCount === 0 || s.isCollapsed || s.toString().toLowerCase() !== q.toLowerCase()) {
+      findStep(1);
+      return;
+    }
+    const r = s.getRangeAt(0);
+    r.deleteContents();
+    const tn = document.createTextNode(replQ);
+    r.insertNode(tn);
+    const after = document.createRange();
+    after.setStartAfter(tn);
+    after.collapse(true);
+    s.removeAllRanges();
+    s.addRange(after);
+    handleInput();
+    findStep(1);
+  };
+
+  const findReplaceAll = () => {
+    if (!findQ) return;
+    const hits = collectHits(findQ);
+    if (!hits.length) return;
+    for (let i = hits.length - 1; i >= 0; i--) {
+      const r = hits[i];
+      r.deleteContents();
+      r.insertNode(document.createTextNode(replQ));
+    }
+    handleInput();
+    setFindTotal(0);
+    setFindAt(0);
+  };
+
+  const openFind = () => {
+    setFindOpen(true);
+    window.setTimeout(() => findInputRef.current?.focus(), 30);
   };
 
   const onBodyContextMenu = (e: React.MouseEvent) => {
@@ -1516,15 +1666,146 @@ export function Editor({
   const openAiSheet = () => {
     if (!selSelectedText()) return;
     aiTextRef.current = selSelectedText();
+    // 记住这一段的原始范围，等会儿「用这段替换」要原位换回去
+    const s = window.getSelection();
+    aiRangeRef.current = s && s.rangeCount > 0 ? s.getRangeAt(0).cloneRange() : null;
+    aiBufRef.current = "";
+    setAiOut("");
+    setAiPhase("idle");
+    setAiErr("");
+    setAiNeed(false);
+    api.aiStatus().then(setAiInfo).catch(() => setAiInfo(null));
     // 先把键盘收掉，不然抽屉会被键盘顶到看不见的地方
     (document.activeElement as HTMLElement | null)?.blur?.();
     setSelBar(null);
     setAiSheet(true);
   };
 
-  const runAiRewrite = () => {
+  // 流式回来的字先攒在 ref 里，按 120ms 刷一次界面。
+  // 关键：这段是直接写 DOM 文本，不走 setState——否则每 80ms 重渲染一次整个 Editor，
+  // 几十万字的稿子会直接卡成幻灯片（改写到一半、语音落字之后点哪都没反应就是这个原因）。
+  const aiLiveRef = useRef<HTMLParagraphElement | null>(null);
+  const aiCountRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!aiSheet || aiPhase !== "run") return;
+    const timer = window.setInterval(() => {
+      const t = aiBufRef.current;
+      const live = aiLiveRef.current;
+      if (live && live.textContent !== t) live.textContent = t || "…";
+      if (aiCountRef.current) aiCountRef.current.textContent = String(t.replace(/\s/g, "").length);
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [aiSheet, aiPhase]);
+
+  useEffect(() => {
+    if (!aiSheet) return;
+    let alive = true;
+    const un = listen<{ text: string }>("ai:delta", (e) => {
+      aiBufRef.current += e.payload?.text ?? "";
+    });
+    const un2 = listen<{ got: number; total: number }>("ai:download", (e) => {
+      if (alive) setAiDl({ got: e.payload.got, total: e.payload.total });
+    });
+    return () => {
+      alive = false;
+      un.then((f) => f()).catch(() => {});
+      un2.then((f) => f()).catch(() => {});
+    };
+  }, [aiSheet]);
+
+  const runAiRewrite = async () => {
+    if (aiPhase === "run") return;
+    const info = aiInfo ?? (await api.aiStatus().catch(() => null));
+    setAiInfo(info);
+    if (!info || info.mode === "none") {
+      setAiNeed(true);
+      return;
+    }
+    setAiNeed(false);
+    setAiErr("");
+    setAiOut("");
+    aiBufRef.current = "";
+    setAiPhase("run");
+    try {
+      const style = AI_STYLES.find((s) => s.key === aiStyle);
+      const out = await api.aiRewrite(aiTextRef.current, aiStyle, style?.hint ?? "", rewriteOpts());
+      aiBufRef.current = out;
+      setAiOut(out);
+      setAiPhase("done");
+    } catch (e) {
+      const msg = errText(e);
+      if (msg.includes("已取消")) {
+        setAiPhase("idle");
+        aiBufRef.current = "";
+        setAiOut("");
+      } else {
+        // 模型常常是“写了一半才断的”：这段半成品留着，让用户能接着改、直接用，
+        // 而不是清空重来、只丢一句“再试一次”。
+        const partial = aiBufRef.current;
+        aiBufRef.current = partial;
+        setAiOut(partial);
+        setAiErr(aiTrouble(msg, partial));
+        setAiPhase(partial.trim() ? "done" : "idle");
+      }
+    }
+  };
+
+  const aiStop = async () => {
+    await api.aiCancel().catch(() => {});
+    setAiPhase("idle");
+  };
+
+  const aiApply = () => {
+    const el = bodyRef.current;
+    const r = aiRangeRef.current;
+    const text = aiBufRef.current.trim();
+    if (!el || !r || !text) return;
+    if (!el.contains(r.startContainer) || !el.contains(r.endContainer)) {
+      setAiErr(t("原文位置变了，这段请手动复制过去"));
+      return;
+    }
+    el.focus();
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+    // AI 给的是网文短段：先落第一段，后面的接成 <p>，别塞 <br> 把正文结构弄乱
+    const paras = text.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+    if (paras.length <= 1) {
+      document.execCommand("insertText", false, text);
+    } else {
+      document.execCommand("insertText", false, paras[0]);
+      const node = window.getSelection()?.anchorNode ?? null;
+      const host = node?.nodeType === 3 ? node.parentElement : (node as HTMLElement | null);
+      const p = host?.closest("p") ?? null;
+      if (p) {
+        let anchor: HTMLElement = p;
+        for (const seg of paras.slice(1)) {
+          const np = document.createElement("p");
+          np.textContent = seg;
+          anchor.after(np);
+          anchor = np;
+        }
+      }
+    }
+    handleInput();
+    aiRangeRef.current = null;
     setAiSheet(false);
-    flashClip(`${AI_MODEL.name} 还没装好（${AI_MODEL.sizeMb}MB），下载接上后就能改这一段。`);
+  };
+
+  const aiDownload = async () => {
+    if (aiDl && aiDl.total && aiDl.got < aiDl.total) return;
+    setAiDl({ got: 0, total: 0 });
+    try {
+      await api.aiDownloadModel();
+      const info = await api.aiStatus();
+      setAiInfo(info);
+      setAiNeed(false);
+      flashClip(t("模型装好了"));
+    } catch (e) {
+      setAiErr(errText(e));
+    } finally {
+      setAiDl(null);
+    }
   };
 
   // 任意按键（含 Esc / Ctrl+C）先把气泡收掉，别让它挡在稿纸上。
@@ -1912,6 +2193,10 @@ export function Editor({
                     : t("语音")}
             </span>
           </button>
+          <button className={`tbtn${findOpen ? " on" : ""}`} title={t("查找与替换（Ctrl+F）")} onClick={openFind}>
+            <Icon name="search" size={15} />
+            <span>{t("查找")}</span>
+          </button>
         </div>
         <span className="grow" />
         <div className="font-picker" ref={fontPickRef}>
@@ -1983,6 +2268,66 @@ export function Editor({
         </button>
       </div>
 
+
+      {findOpen && (
+        <div className="find-bar" role="search" aria-label={t("查找与替换")}>
+          <Icon name="search" size={14} className="find-lead" />
+          <input
+            ref={findInputRef}
+            className="find-input"
+            value={findQ}
+            spellCheck={false}
+            placeholder={t("查找")}
+            onChange={(e) => {
+              setFindQ(e.target.value);
+              setFindTotal(collectHits(e.target.value).length);
+              setFindAt(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                findStep(e.shiftKey ? -1 : 1);
+              } else if (e.key === "Escape") {
+                setFindOpen(false);
+              }
+            }}
+          />
+          <em className="find-count">
+            {findQ ? (findTotal > 0 ? `${findAt} / ${findTotal}` : t("没有")) : t("本章")}
+          </em>
+          <button type="button" className="find-ic" aria-label={t("上一个")} title={t("上一个")} onClick={() => findStep(-1)}>
+            ↑
+          </button>
+          <button type="button" className="find-ic" aria-label={t("下一个")} title={t("下一个")} onClick={() => findStep(1)}>
+            ↓
+          </button>
+          <input
+            className="find-input find-repl"
+            value={replQ}
+            spellCheck={false}
+            placeholder={t("替换为")}
+            onChange={(e) => setReplQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                findReplaceOne();
+              } else if (e.key === "Escape") {
+                setFindOpen(false);
+              }
+            }}
+          />
+          <button type="button" className="find-btn" onClick={findReplaceOne}>
+            {t("替换")}
+          </button>
+          <button type="button" className="find-btn on" onClick={findReplaceAll}>
+            {t("全部替换")}
+          </button>
+          <button type="button" className="icon-btn find-close" aria-label={t("关闭")} onClick={() => setFindOpen(false)}>
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+      )}
+
       <div className="paper-scroll" ref={scrollRef}>
         <article className="paper" style={{ "--editor-font": `${fontSize}px` } as CSSProperties}>
           {isPhone && (
@@ -2004,6 +2349,9 @@ export function Editor({
                 <i>·</i>
                 <b>{fmtNumber(words)}</b> {t("字")}
               </span>
+              <button type="button" className="ed-find-btn" aria-label={t("查找与替换")} onClick={openFind}>
+                <Icon name="search" size={15} />
+              </button>
             </div>
           )}
           <input
@@ -2078,7 +2426,30 @@ export function Editor({
               onBlur={() => {
                 onSave();
               }}
+              onMouseUp={(e) => {
+                // 电脑端拖选完就出气泡，不用再补一次右键；手机端仍按长按/双击出
+                if (!isPhone) {
+                  const s = window.getSelection();
+                  if (s && s.rangeCount > 0 && !s.isCollapsed) {
+                    const r = s.getRangeAt(0);
+                    window.setTimeout(() => placeSelBar(r), 0);
+                  }
+                  return;
+                }
+                // 双击选词、三击选段之后直接把气泡带出来
+                if (e.detail >= 2) {
+                  window.setTimeout(() => {
+                    const s = window.getSelection();
+                    if (s && s.rangeCount > 0 && !s.isCollapsed) placeSelBar(s.getRangeAt(0));
+                  }, 0);
+                }
+              }}
               onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+                  e.preventDefault();
+                  openFind();
+                  return;
+                }
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
                   e.preventDefault();
                   onSave();
@@ -2216,6 +2587,7 @@ export function Editor({
         </div>
       )}
 
+
       {selBar && selHandles && (
         <>
           <div
@@ -2292,35 +2664,138 @@ export function Editor({
               </button>
             </header>
             <div className="ai-sheet-body">
-              <div className="ai-model-line">
+              <div className="ai-status">
                 <span className="ai-dot" />
-                <div>
-                  <b>{AI_MODEL.base}</b>
-                  <em>{AI_MODEL.quant} · {AI_MODEL.sizeMb}MB · {t("本地运行，正文不上传")}</em>
-                </div>
+                <span>{t("本机运行 · 正文不上传")}</span>
+                <em>{(AI_MODEL.sizeMb / 1024).toFixed(1)}GB</em>
               </div>
               {aiTextRef.current && (
-                <p className="ai-snip">
-                  {aiTextRef.current.length > 88 ? `${aiTextRef.current.slice(0, 88)}…` : aiTextRef.current}
-                </p>
+                <figure className="ai-snip">
+                  <figcaption>
+                    {t("选中的这一段")} · {aiTextRef.current.length} {t("字")}
+                  </figcaption>
+                  <blockquote>
+                    {aiTextRef.current.length > 88 ? `${aiTextRef.current.slice(0, 88)}…` : aiTextRef.current}
+                  </blockquote>
+                </figure>
               )}
-              <div className="ai-styles" role="group" aria-label={t("改写风格")}>
-                {AI_STYLES.map((s) => (
-                  <button
-                    key={s.key}
-                    type="button"
-                    className={`ai-style${aiStyle === s.key ? " on" : ""}`}
-                    aria-pressed={aiStyle === s.key}
-                    onClick={() => setAiStyle(s.key)}
-                  >
-                    {t(s.label)}
-                  </button>
-                ))}
-              </div>
-              <p className="ai-note">{t("只改选中的这一段，前文和你的写法照旧。")}</p>
+              {aiPhase === "idle" && (
+                <>
+                  <div className="ai-style-head">{t("改写风格")}</div>
+                  <div className="ai-styles" role="group" aria-label={t("改写风格")}>
+                    {AI_STYLES.map((s) => (
+                      <button
+                        key={s.key}
+                        type="button"
+                        className={`ai-style${aiStyle === s.key ? " on" : ""}`}
+                        aria-pressed={aiStyle === s.key}
+                        onClick={() => setAiStyle(s.key)}
+                      >
+                        {t(s.label)}
+                      </button>
+                    ))}
+                  </div>
+                  {aiStyle === "expand" && (
+                    <div className="ai-expand-row">
+                      <span className="ai-expand-label">{t("扩到多长")}</span>
+                      <div className="ai-expands" role="group" aria-label={t("扩写长度")}>
+                        {AI_EXPANDS.map((x) => (
+                          <button
+                            key={x.value}
+                            type="button"
+                            className={`ai-expand${aiExpand === x.value ? " on" : ""}`}
+                            aria-pressed={aiExpand === x.value}
+                            onClick={() => {
+                              setAiExpand(x.value);
+                              writeExpand(x.value);
+                            }}
+                          >
+                            {x.label}
+                          </button>
+                        ))}
+                      </div>
+                      <em className="ai-expand-hint">
+                        {t("约")} {Math.round(aiTextRef.current.length * aiExpand)} {t("字")}
+                      </em>
+                    </div>
+                  )}
+                  <p className="ai-note">
+                    {t(AI_STYLES.find((s) => s.key === aiStyle)?.hint ?? "只改选中的这一段")}
+                  </p>
+                </>
+              )}
+              {(aiPhase !== "idle" || aiOut) && (
+                <div className={`ai-out${aiPhase === "run" ? " live" : ""}`}>
+                  <div className="ai-out-head">
+                    <span>
+                      {aiPhase === "run"
+                        ? t("正在改写")
+                        : aiErr
+                          ? t("写了一半，可以直接用")
+                          : t("改写结果")}
+                    </span>
+                    <em>
+                      {aiPhase === "run" ? (
+                        <span ref={aiCountRef}>0</span>
+                      ) : (
+                        aiOut.replace(/\s/g, "").length
+                      )}{" "}
+                      {t("字")}
+                    </em>
+                  </div>
+                  {aiPhase === "run" ? (
+                    <p className="ai-out-text" ref={aiLiveRef}>
+                      {""}
+                    </p>
+                  ) : (
+                    <textarea
+                      className="ai-out-text ai-out-edit"
+                      value={aiOut}
+                      spellCheck={false}
+                      aria-label={t("改写结果，可直接修改")}
+                      onChange={(e) => {
+                        setAiOut(e.target.value);
+                        aiBufRef.current = e.target.value;
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+              {aiErr && <p className="ai-err">{aiErr}</p>}
+              {aiNeed && !aiErr && (
+                <div className="ai-need">
+                  <p>{t("还没配置 AI：可以绑定自己电脑上的，也可以让这台手机下载官方 AI（约 0.5GB）。")}</p>
+                  {isPhone ? (
+                    <span className="ai-need-tip">{t("打开「设置 › AI」，选一种方式，配好回来就能改写。")}</span>
+                  ) : aiInfo?.supported === false ? (
+                    <span className="ai-need-tip">{t("这台设备暂时跑不了本机改写，请在电脑上装。")}</span>
+                  ) : (
+                    <button className="ai-need-btn" onClick={aiDownload} disabled={!!aiDl}>
+                      {aiDl
+                        ? aiDl.total > 0
+                          ? `${Math.floor((aiDl.got / aiDl.total) * 100)}% · ${(aiDl.got / 1048576).toFixed(0)}/${(aiDl.total / 1048576).toFixed(0)}MB`
+                          : t("连接模型源…")
+                        : t("下载模型（约 0.5GB）")}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
             <footer>
-              <button className="btn btn-primary" onClick={runAiRewrite}>{t("改写这段")}</button>
+              {aiPhase === "run" ? (
+                <button className="btn btn-ghost" onClick={aiStop}>{t("停下")}</button>
+              ) : aiPhase === "done" ? (
+                <>
+                  <button className="btn btn-ghost" onClick={runAiRewrite}>{t("再写一次")}</button>
+                  <button className="btn btn-primary" onClick={aiApply}>
+                    {aiErr ? t("用这半段替换") : t("用这段替换")}
+                  </button>
+                </>
+              ) : (
+                <button className="btn btn-primary" onClick={runAiRewrite}>
+                  {aiNeed ? t("已经装好，再试一次") : t("改写这段")}
+                </button>
+              )}
             </footer>
           </div>
         </div>

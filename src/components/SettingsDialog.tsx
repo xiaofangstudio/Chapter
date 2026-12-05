@@ -17,9 +17,13 @@ import type {
 import { ACCENTS, LANGUAGES, UI_STYLES } from "../types";
 import { t } from "../lib/i18n";
 import { api, errText } from "../lib/api";
+import type { AiStatus } from "../lib/api";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
 import { readScanRules, writeScanRules } from "../lib/split";
 import { gitEnabled, setGitEnabled } from "../lib/gitPref";
-import { AI_MODEL, useAiEnabled } from "../lib/aiPref";
+import { AI_MODEL, AI_STRENGTHS, readStrength, readThinking, useAiEnabled, writeStrength, writeThinking } from "../lib/aiPref";
+import type { AiStrengthKey } from "../lib/aiPref";
 import { DEFAULT_VOICE_MARKS, VOICE_MARKS } from "../lib/voice";
 import type { LocalProfile } from "../lib/profile";
 import { Icon } from "./Icon";
@@ -100,7 +104,7 @@ type Section = "appearance" | "writing" | "ai" | "git" | "about";
 const SECTIONS: { key: Section; label: string; icon: "settings" | "book" | "users" | "clock" | "file" }[] = [
   { key: "appearance", label: "个性化", icon: "settings" },
   { key: "writing", label: "写作与纸面", icon: "book" },
-  { key: "ai", label: "AI 与 MCP", icon: "users" },
+  { key: "ai", label: "AI", icon: "users" },
   { key: "git", label: "版本与回档", icon: "clock" },
   { key: "about", label: "关于 Chapter", icon: "file" },
 ];
@@ -211,6 +215,410 @@ function Row({ label, note, children }: { label: string; note?: string; children
   );
 }
 
+/** 思考：不套「只润色」的提示，按素材原本的意思想清楚再动笔。 */
+function AiThinkCard({ phone }: { phone?: boolean }) {
+  const [on, setOn] = useState(() => readThinking());
+  const [strength, setStrength] = useState<AiStrengthKey>(() => readStrength());
+  const toggle = () => {
+    const v = !on;
+    setOn(v);
+    writeThinking(v);
+  };
+  const pick = (k: AiStrengthKey) => {
+    setStrength(k);
+    writeStrength(k);
+  };
+  return (
+    <div className="set-tool-card ai-think-card">
+      <div className="set-tool-head">
+        <div>
+          <strong>{t("思考")}</strong>
+          <span>
+            {t("开启后不再套「只把文字改漂亮」的提示，先按素材原本的意思想清楚，再动手改。")}
+          </span>
+        </div>
+        <Switch on={on} onClick={toggle} label={t("开启思考")} />
+      </div>
+      {on && (
+        <div className="ai-strength">
+          <div className="ai-strength-head">
+            <span>{t("思考强度")}</span>
+            <em>{AI_STRENGTHS.find((s) => s.key === strength)?.hint}</em>
+          </div>
+          <div className="ai-strength-picks" role="group" aria-label={t("思考强度")}>
+            {AI_STRENGTHS.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                className={`ai-strength-pick${strength === s.key ? " on" : ""}`}
+                aria-pressed={strength === s.key}
+                onClick={() => pick(s.key)}
+              >
+                {t(s.label)}
+              </button>
+            ))}
+          </div>
+          <p className="ai-warm">
+            {phone
+              ? t("思考会多跑几遍模型：手机会更热、掉电更快，改写也要多等一会儿。写长段落时建议先用「轻一点」。")
+              : t("思考会多跑几遍模型：笔记本会更热、风扇更响，改写也要多等一会儿。赶稿时建议用「轻一点」。")}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 电脑端：把本机 AI 开放给同一 Wi-Fi 下的手机，带 6 位配对码。 */
+function AiShareCard() {
+  const [st, setSt] = useState<Awaited<ReturnType<typeof api.aiShareStatus>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [copied, setCopied] = useState<"" | "url" | "code">("");
+  const refresh = useCallback(async () => {
+    try {
+      setSt(await api.aiShareStatus());
+      setErr("");
+    } catch (e) {
+      setErr(errText(e));
+    }
+  }, []);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+  const toggle = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      setSt(st?.running ? await api.aiShareStop() : await api.aiShareStart());
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const copy = async (what: "url" | "code") => {
+    const v = what === "url" ? st?.url ?? "" : st?.code ?? "";
+    if (!v) return;
+    try {
+      await navigator.clipboard.writeText(v);
+      setCopied(what);
+      window.setTimeout(() => setCopied(""), 1600);
+    } catch {
+      setErr(t("复制不了，手动记一下"));
+    }
+  };
+  return (
+    <div className="set-tool-card">
+      <div className="set-tool-head">
+        <div>
+          <strong>{t("允许手机用这台电脑的 AI")}</strong>
+          <span>{t("同一个 Wi-Fi 下，手机不用再下一份模型；正文只在局域网里走到这台电脑，不经过任何服务器。")}</span>
+        </div>
+        <span className={`set-ai-state${st?.running ? " ok" : ""}`}>
+          {st?.running ? t("已开放") : t("未开放")}
+        </span>
+      </div>
+      {st?.running && (
+        <>
+          <div className="set-kv">
+            <span>{t("地址")}</span>
+            <code>{st.url}</code>
+            <button className="btn btn-ghost btn-xs" onClick={() => void copy("url")}>
+              {copied === "url" ? t("已复制") : t("复制")}
+            </button>
+          </div>
+          <div className="set-kv">
+            <span>{t("配对码")}</span>
+            <code className="ai-pair-code">{st.code}</code>
+            <button className="btn btn-ghost btn-xs" onClick={() => void copy("code")}>
+              {copied === "code" ? t("已复制") : t("复制")}
+            </button>
+          </div>
+        </>
+      )}
+      {err && <p className="set-error">{err}</p>}
+      <div className="set-actions">
+        <button className={`btn ${st?.running ? "btn-ghost" : "btn-primary"} btn-sm`} onClick={() => void toggle()} disabled={busy}>
+          {busy ? t("正在开…") : st?.running ? t("关掉手机连接") : t("开放给手机")}
+        </button>
+        {st?.running && <span className="set-note">{t("关闭 Chapter 或点这里，连接立刻失效。")}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** 手机端 AI 页：绑定电脑，或下载官方 AI 到本机。 */
+function MobileAiPanel() {
+  const [info, setInfo] = useState<AiStatus | null>(null);
+  const [err, setErr] = useState("");
+  const [bindOpen, setBindOpen] = useState(false);
+  const [base, setBase] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState<"" | "bind" | "unbind" | "remove">("");
+  const [askDownload, setAskDownload] = useState(false);
+  const [dlStarted, setDlStarted] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      const s = await api.aiStatus();
+      setInfo(s);
+      setErr("");
+      return s;
+    } catch (e) {
+      setErr(errText(e));
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const id = window.setInterval(() => void refresh(), 1600);
+    return () => window.clearInterval(id);
+  }, [refresh]);
+
+  const bind = async () => {
+    setBusy("bind");
+    setErr("");
+    try {
+      setInfo(await api.aiBind(base, code));
+      setBindOpen(false);
+      setBase("");
+      setCode("");
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const unbind = async () => {
+    setBusy("unbind");
+    try {
+      setInfo(await api.aiUnbind());
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const remove = async () => {
+    setBusy("remove");
+    try {
+      setInfo(await api.aiRemoveModel());
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const startDownload = () => {
+    setAskDownload(false);
+    setDlStarted(true);
+    setErr("");
+    // 故意不 await：设置页可以关掉，下载在后台继续；下好也不弹提示
+    api.aiDownloadModel().then(() => refresh()).catch((e) => {
+      setDlStarted(false);
+      setErr(errText(e));
+    });
+  };
+
+  const mode = info?.mode ?? "none";
+  const pct = info && info.gotMb > 0 ? Math.min(99, Math.round((info.gotMb / 508) * 100)) : 0;
+  const downloading = dlStarted || Boolean(info?.downloading);
+
+  return (
+    <div className="set-section ai-mobile">
+      <div className="set-title">
+        <h2>{t("AI")}</h2>
+        <p>{t("选中一段文字，让它改得更顺、更漂亮。用自己电脑上的，或者把这台手机变成一台会写作的。")}</p>
+      </div>
+
+      <div className={`ai-mode-card mode-${mode}`}>
+        <i />
+        <div>
+          <strong>
+            {mode === "remote"
+              ? t("正在用电脑上的 AI")
+              : mode === "local"
+                ? t("这台手机自带 AI")
+                : t("还没配置 AI")}
+          </strong>
+          <span>
+            {mode === "remote"
+              ? info?.bindBase || ""
+              : mode === "local"
+                ? t("Qwen3.5-0.8B · 约 0.5 GB · 改写时临时启动，改完立刻退出")
+                : t("下面两种方式任选一种，选好就能在选区气泡里直接改写。")}
+          </span>
+        </div>
+      </div>
+
+      {mode === "none" && (
+        <>
+          <div className="set-tool-card ai-pick">
+            <div className="set-tool-head">
+              <div>
+                <strong>{t("用电脑上的 AI")}</strong>
+                <span>{t("电脑已经装过 AI 的话，手机不用再下一份。两台设备连同一个 Wi-Fi，在电脑的「设置 › AI」里点「开放给手机」，把地址和 6 位配对码填到这里。")}</span>
+              </div>
+              <span className="set-ai-state">{t("不占手机空间")}</span>
+            </div>
+            {bindOpen ? (
+              <div className="ai-bind-form">
+                <label>
+                  <span>{t("电脑地址")}</span>
+                  <input
+                    className="input"
+                    value={base}
+                    onChange={(e) => setBase(e.target.value)}
+                    placeholder="192.168.1.5:18768"
+                    inputMode="url"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                  />
+                </label>
+                <label>
+                  <span>{t("配对码")}</span>
+                  <input
+                    className="input"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="6 位数字"
+                    inputMode="numeric"
+                  />
+                </label>
+                {err && <p className="set-error">{err}</p>}
+                <div className="set-actions">
+                  <button className="btn btn-primary btn-sm" onClick={() => void bind()} disabled={busy === "bind" || !base.trim() || code.length !== 6}>
+                    {busy === "bind" ? t("正在连…") : t("连上这台电脑")}
+                  </button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setBindOpen(false)}>{t("取消")}</button>
+                </div>
+              </div>
+            ) : (
+              <div className="set-actions">
+                <button className="btn btn-primary btn-sm" onClick={() => setBindOpen(true)}>{t("绑定电脑上的 AI")}</button>
+              </div>
+            )}
+          </div>
+
+          <div className="set-tool-card ai-pick">
+            <div className="set-tool-head">
+              <div>
+                <strong>{t("下载官方 AI")}</strong>
+                <span>{t("千问 0.8B + 羊驼（llama.cpp），装在这台手机里。下载好之后不需要电脑、不需要网络，也能改写。")}</span>
+              </div>
+              <span className="set-ai-state">{t("约 0.5 GB")}</span>
+            </div>
+            {downloading ? (
+              <>
+                <div className="set-ai-progress">
+                  <div className="set-ai-bar"><i style={{ width: `${pct}%` }} /></div>
+                  <span>
+                    {info && info.gotMb > 0
+                      ? `${pct}% · ${info.gotMb} / 508 MB`
+                      : t("正在连模型源…")}
+                  </span>
+                </div>
+                <p className="set-note ai-calm">
+                  {t("可以退出设置、继续写，甚至切去刷抖音；下载完不会弹任何提示，回到书里选中文字就能改写。")}
+                </p>
+              </>
+            ) : askDownload ? (
+              <div className="ai-confirm">
+                <p>
+                  {t("会占约 0.5 GB 存储，下载时还会多占一点临时空间；跑起来的内存和刷抖音差不多，改完立刻退出，不留在后台。")}
+                </p>
+                <div className="set-actions">
+                  <button className="btn btn-primary btn-sm" onClick={startDownload}>{t("开始下载")}</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setAskDownload(false)}>{t("再想想")}</button>
+                </div>
+              </div>
+            ) : (
+              <div className="set-actions">
+                <button className="btn btn-primary btn-sm" onClick={() => setAskDownload(true)}>{t("下载 AI")}</button>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {mode === "remote" && (
+        <div className="set-tool-card">
+          <div className="set-kv">
+            <span>{t("电脑")}</span>
+            <code>{info?.bindBase}</code>
+          </div>
+          <div className="set-actions">
+            <button className="btn btn-ghost btn-sm" onClick={() => { setBindOpen(true); }}>{t("换一台电脑")}</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => void unbind()} disabled={busy === "unbind"}>
+              {t("断开")}
+            </button>
+          </div>
+          {bindOpen && (
+            <div className="ai-bind-form">
+              <label>
+                <span>{t("电脑地址")}</span>
+                <input className="input" value={base} onChange={(e) => setBase(e.target.value)} placeholder="192.168.1.5:18768" inputMode="url" autoCapitalize="none" autoCorrect="off" />
+              </label>
+              <label>
+                <span>{t("配对码")}</span>
+                <input className="input" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6 位数字" inputMode="numeric" />
+              </label>
+              {err && <p className="set-error">{err}</p>}
+              <div className="set-actions">
+                <button className="btn btn-primary btn-sm" onClick={() => void bind()} disabled={busy === "bind" || !base.trim() || code.length !== 6}>
+                  {busy === "bind" ? t("正在连…") : t("连上这台电脑")}
+                </button>
+                <button className="btn btn-ghost btn-sm" onClick={() => setBindOpen(false)}>{t("取消")}</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === "local" && (
+        <div className="set-tool-card">
+          <div className="set-kv">
+            <span>{t("模型")}</span>
+            <code>{info?.model}</code>
+          </div>
+          <div className="set-kv">
+            <span>{t("已占")}</span>
+            <code>{info?.sizeMb ?? 0} MB</code>
+          </div>
+          <p className="set-note">
+            {t("每次改写才把引擎叫起来，出结果立刻关掉；不挂后台，不常驻通知，也不偷偷联网。")}
+          </p>
+          <div className="set-actions">
+            <button className="btn btn-ghost btn-sm" onClick={() => void remove()} disabled={busy === "remove"}>
+              {t("删掉，把空间还回去")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {err && mode !== "none" && <p className="set-error">{err}</p>}
+
+      <AiThinkCard phone />
+
+      <div className="set-tool-card ai-note-card">
+        <strong>{t("更新不会弄丢 AI")}</strong>
+        <p>
+          {t("以后装新版本是覆盖安装：书、设置、已经下好的 AI 都原地留着，不用重新下一遍，也不用重新配对电脑。")}
+        </p>
+        <strong>{t("不支持接入第三方 API")}</strong>
+        <p>
+          {t("这里只认两种：自己电脑上的 Chapter AI，和这台手机上下的官方 AI。不能填 OpenAI、Claude、DeepSeek 之类的 API Key，正文不会发给外面的服务。")}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function McpPanel({ enabled, onEnabled, projectPath }: {
   enabled: boolean;
   onEnabled: (v: boolean) => void;
@@ -222,6 +630,61 @@ function McpPanel({ enabled, onEnabled, projectPath }: {
   const [endpointCopied, setEndpointCopied] = useState(false);
   const [error, setError] = useState("");
 
+  // 改写模型：装没装、下到哪了
+  const [aiInfo, setAiInfo] = useState<AiStatus | null>(null);
+  const [aiDl, setAiDl] = useState<{ got: number; total: number } | null>(null);
+  const [aiErr, setAiErr] = useState("");
+
+  const refreshAi = useCallback(async () => {
+    try {
+      setAiInfo(await api.aiStatus());
+    } catch {
+      setAiInfo(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAi();
+  }, [refreshAi]);
+
+  useEffect(() => {
+    let alive = true;
+    const un = listen<{ got: number; total: number }>("ai:download", (e) => {
+      if (alive) setAiDl({ got: e.payload.got, total: e.payload.total });
+    });
+    return () => {
+      alive = false;
+      un.then((f) => f()).catch(() => {});
+    };
+  }, []);
+
+  const startAiDownload = async () => {
+    if (aiDl) return;
+    setAiErr("");
+    setAiDl({ got: 0, total: 0 });
+    try {
+      await api.aiDownloadModel();
+      await refreshAi();
+    } catch (e) {
+      setAiErr(errText(e));
+    } finally {
+      setAiDl(null);
+    }
+  };
+
+  const importAiModel = async () => {
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        filters: [{ name: "GGUF", extensions: ["gguf"] }],
+      });
+      if (!picked || Array.isArray(picked)) return;
+      setAiErr("");
+      setAiInfo(await api.aiImportModel(picked));
+    } catch (e) {
+      setAiErr(errText(e));
+    }
+  };
   const refresh = async () => {
     try {
       setStatus(await api.mcpStatus());
@@ -284,6 +747,63 @@ function McpPanel({ enabled, onEnabled, projectPath }: {
           {status?.running ? t("运行中") : t("未开启")}
         </div>
       </div>
+
+      <div className="set-tool-card">
+        <div className="set-tool-head">
+          <div>
+            <strong>{AI_MODEL.name}</strong>
+            <span>{t("改写选中段落用的本地模型：装在这台电脑上，正文不联网，也不随安装包分发。")}</span>
+          </div>
+          <span className={`set-ai-state${aiInfo?.installed ? " ok" : ""}`}>
+            {!aiInfo ? t("检查中") : aiInfo.installed ? t("已安装") : t("未安装")}
+          </span>
+        </div>
+        <div className="set-kv">
+          <span>{t("底座")}</span>
+          <code>{AI_MODEL.base} · {AI_MODEL.quant} · 约 {(AI_MODEL.sizeMb / 1024).toFixed(1)}GB</code>
+        </div>
+        <div className="set-kv">
+          <span>{t("用在")}</span>
+          <code>{t("选区气泡 › AI 改写")}</code>
+        </div>
+        {aiDl && (
+          <div className="set-ai-progress">
+            <div className="set-ai-bar">
+              <i style={{ width: `${aiDl.total > 0 ? Math.min(100, (aiDl.got / aiDl.total) * 100) : 2}%` }} />
+            </div>
+            <span>
+              {aiDl.total > 0
+                ? `${Math.floor((aiDl.got / aiDl.total) * 100)}% · ${(aiDl.got / 1048576).toFixed(0)} / ${(aiDl.total / 1048576).toFixed(0)} MB`
+                : t("连接模型源…")}
+            </span>
+          </div>
+        )}
+        {aiErr && <p className="set-error">{aiErr}</p>}
+        <div className="set-actions">
+          {!aiInfo ? (
+            <span className="set-note">{t("正在看这台电脑上装没装…")}</span>
+          ) : aiInfo.supported === false ? (
+            <span className="set-note">{t("本机改写目前只在电脑端提供。")}</span>
+          ) : aiInfo?.installed ? (
+            <>
+              <span className="set-note">{t("已装在这台电脑上")} · {aiInfo.sizeMb} MB</span>
+              <button className="btn btn-ghost" onClick={importAiModel}>{t("换成别的文件")}</button>
+            </>
+          ) : (
+            <>
+              <button className="btn btn-primary" onClick={startAiDownload} disabled={!!aiDl}>
+                {aiDl ? t("正在下载…") : t("下载模型")}
+              </button>
+              <button className="btn btn-ghost" onClick={importAiModel} disabled={!!aiDl}>
+                {t("我有文件")}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <AiThinkCard />
+      <AiShareCard />
 
       <div className="set-tool-card">
         <div className="set-tool-head">
@@ -748,9 +1268,9 @@ function AboutPanel({ language }: { language: UiLanguage }) {
 
 export function SettingsDialog(props: SettingsDialogProps) {
   const isPhone = typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches;
-  const sections = isPhone ? SECTIONS.filter((s) => s.key !== "git" && s.key !== "ai") : SECTIONS;
+  const sections = isPhone ? SECTIONS.filter((s) => s.key !== "git") : SECTIONS;
   const [section, setSection] = useState<Section>(
-    isPhone && (props.initialSection === "git" || props.initialSection === "ai")
+    isPhone && props.initialSection === "git"
       ? "appearance"
       : (props.initialSection ?? "appearance"),
   );
@@ -1105,20 +1625,11 @@ export function SettingsDialog(props: SettingsDialogProps) {
                     <em className="set-inline-note">{t("本地 · 可关闭")}</em>
                   </div>
                   <p className="set-note">
-                    {t("长按（电脑端右键）选出文字，气泡里会多一颗「AI 改写」。模型跑在本机，正文不联网；模型文件不随安装包分发，软件体积不变。")}
+                    {t("长按（电脑端右键）选出文字，气泡里会多一颗「AI 改写」。改写跑在本机，正文不联网；模型文件不随安装包分发。模型和思考开关放在「AI」里管理。")}
                   </p>
                   <Row label={t("气泡里显示")} note={t("关掉后选区气泡不再出现这一项")}>
                     <Switch on={aiOn} onClick={() => setAiOn(!aiOn)} label={t("气泡里显示 AI 改写")} />
                   </Row>
-                  <div className="set-ai-model">
-                    <span>
-                      <b>{AI_MODEL.name}</b>
-                      <em>
-                        {AI_MODEL.base} · {AI_MODEL.quant} · 约 {(AI_MODEL.sizeMb / 1024).toFixed(1)}GB
-                      </em>
-                    </span>
-                    <strong className="set-ai-state">{t("未安装")}</strong>
-                  </div>
                 </div>
 
                 {isPhone && (
@@ -1253,7 +1764,9 @@ export function SettingsDialog(props: SettingsDialogProps) {
             )}
 
             {section === "ai" && (
-              <McpPanel enabled={props.mcpEnabled} onEnabled={props.onMcpEnabled} projectPath={props.projectPath} />
+              isPhone
+                ? <MobileAiPanel />
+                : <McpPanel enabled={props.mcpEnabled} onEnabled={props.onMcpEnabled} projectPath={props.projectPath} />
             )}
 
             {section === "git" && (

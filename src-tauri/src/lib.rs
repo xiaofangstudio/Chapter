@@ -17,6 +17,9 @@ use tauri::Emitter;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+mod ai;
+mod single_instance;
+mod update;
 mod sync;
 
 const BOOK_FILE: &str = "book.json";
@@ -3337,6 +3340,72 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 和 Penna 的「导出 MD」对齐：标题层级、引用、插图占位都保留，方便再进别的工具。
+fn print_markdown(doc: &PrintDoc) -> String {
+    let mut out = String::new();
+    let title = doc.title.trim();
+    if !title.is_empty() {
+        out.push_str(&format!("# {}\n\n", title));
+        if !doc.author.trim().is_empty() {
+            out.push_str(&format!("{}\n\n", doc.author.trim()));
+        }
+    }
+    for b in &doc.blocks {
+        match b.kind.as_str() {
+            "heading" => out.push_str(&format!("\n## {}\n\n", b.text.trim())),
+            "kicker" => out.push_str(&format!("\n### {}\n\n", b.text.trim())),
+            "quote" => out.push_str(&format!("> {}\n\n", b.text.trim())),
+            "image" => out.push_str("\n![插图]()\n\n"),
+            "pagebreak" => out.push_str("\n---\n\n"),
+            _ => {
+                if !b.text.trim().is_empty() {
+                    out.push_str(&format!("{}\n\n", b.text.trim()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 纯文本：没有标记，章节名单独一行，插图写成占位，方便贴到任何地方。
+fn print_plain(doc: &PrintDoc) -> String {
+    let mut out = String::new();
+    let title = doc.title.trim();
+    if !title.is_empty() {
+        out.push_str(title);
+        out.push('\n');
+        if !doc.author.trim().is_empty() {
+            out.push_str(doc.author.trim());
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    for b in &doc.blocks {
+        match b.kind.as_str() {
+            "heading" => out.push_str(&format!("\n{}\n\n", b.text.trim())),
+            "kicker" => out.push_str(&format!("{}\n", b.text.trim())),
+            "quote" => out.push_str(&format!("{}\n\n", b.text.trim())),
+            "image" => out.push_str("[插图]\n\n"),
+            "pagebreak" => out.push('\n'),
+            _ => {
+                if !b.text.trim().is_empty() {
+                    out.push_str(&format!("{}\n\n", b.text));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn print_write_text_export(doc: &PrintDoc, target: &Path, format: &str) -> Result<(), String> {
+    let body = match format {
+        "html" => print_pdf_html(doc),
+        "md" => print_markdown(doc),
+        _ => print_plain(doc),
+    };
+    write_text(target, &body)
+}
+
 #[tauri::command]
 fn print_export(doc: PrintDoc, dest: String, format: String) -> Result<String, String> {
     let target = PathBuf::from(&dest);
@@ -3351,6 +3420,10 @@ fn print_export(doc: PrintDoc, dest: String, format: String) -> Result<String, S
         "word" => {
             print_docx(&doc, &target)?;
             Ok("已导出 Word".into())
+        }
+        "html" | "md" | "txt" => {
+            print_write_text_export(&doc, &target, &format)?;
+            Ok(format!("已导出 {}", format.to_uppercase()))
         }
         _ => Err("不支持的打印格式".into()),
     }
@@ -3436,11 +3509,18 @@ fn print_prepare_mobile_pdf(doc: PrintDoc, file_name: String) -> Result<MobilePd
 fn print_export_to_app(doc: PrintDoc, format: String, file_name: String) -> Result<String, String> {
     let dir = config_dir().join("Exports");
     ensure_dir(&dir)?;
-    let fallback = if format == "pdf" { "book.pdf" } else { "book.docx" };
+    let fallback = match format.as_str() {
+        "pdf" => "book.pdf",
+        "word" => "book.docx",
+        "html" => "book.html",
+        "md" => "book.md",
+        _ => "book.txt",
+    };
     let target = dir.join(safe_export_name(&file_name, fallback));
     match format.as_str() {
         "pdf" => print_pdf(&doc, &target)?,
         "word" => print_docx(&doc, &target)?,
+        "html" | "md" | "txt" => print_write_text_export(&doc, &target, &format)?,
         _ => return Err("不支持的排版导出格式".into()),
     }
     Ok(target.to_string_lossy().to_string())
@@ -4878,7 +4958,12 @@ pub fn run_mcp_stdio() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    // 第二个实例直接让位给已经在跑的那个窗口，别再开一张白纸。
+    #[cfg(windows)]
+    single_instance::ensure_only_one();
+
+    let mut builder = tauri::Builder::default();
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
@@ -4994,6 +5079,17 @@ pub fn run() {
             git_branches,
             git_create_branch,
             git_switch_branch,
+            ai::ai_status,
+            ai::ai_download_model,
+            ai::ai_import_model,
+            ai::ai_remove_model,
+            ai::ai_rewrite,
+            ai::ai_cancel,
+            ai::ai_bind,
+            ai::ai_unbind,
+            ai::ai_share_status,
+            ai::ai_share_start,
+            ai::ai_share_stop,
             sync::transfer_start,
             sync::transfer_status,
             sync::transfer_direction,
@@ -5008,10 +5104,21 @@ pub fn run() {
             sync::sync_http_pair,
             sync::sync_http_upload,
             sync::sync_http_import,
-            sync::sync_http_received
+            sync::sync_http_received,
+            update::update_check,
+            update::update_ignore,
+            update::update_ignored,
+            update::update_download,
+            update::update_install
         ])
-        .run(tauri::generate_context!())
-        .expect("Chapter 启动失败");
+        .build(tauri::generate_context!())
+        .expect("Chapter 启动失败")
+        .run(|_app, event| {
+            // 退出时把常驻的本机推理进程一起收掉，别留孤儿吃内存。
+            if matches!(event, tauri::RunEvent::Exit) {
+                ai::stop_server();
+            }
+        });
 }
 
 #[cfg(test)]

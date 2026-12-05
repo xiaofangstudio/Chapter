@@ -21,6 +21,22 @@ export interface MobilePdfJob {
   pageHeight: number;
 }
 
+export interface UpdateDownloads {
+  windows?: string;
+  windowsArm?: string;
+  linux?: string;
+  macos?: string;
+  macosArm?: string;
+  android?: string;
+}
+
+export interface UpdateInfo {
+  version: string;
+  notes?: string;
+  date?: string;
+  downloads?: UpdateDownloads;
+}
+
 export const api = {
   library: () => invoke<string>("get_library"),
   setLibrary: (dir: string) => invoke<string>("set_library", { dir }),
@@ -108,12 +124,15 @@ export const api = {
     invoke<string>("export_book", { path, format, dest }),
   exportBookToApp: (path: string, format: string, fileName: string) =>
     invoke<string>("export_book_to_app", { path, format, fileName }),
-  printExport: (doc: unknown, dest: string, format: "pdf" | "word") =>
+  printExport: (doc: unknown, dest: string, format: "pdf" | "word" | "html" | "md" | "txt") =>
     invoke<string>("print_export", { doc, dest, format }),
   printPrepareMobilePdf: (doc: unknown, fileName: string) =>
     invoke<MobilePdfJob>("print_prepare_mobile_pdf", { doc, fileName }),
-  printExportToApp: (doc: unknown, format: "pdf" | "word", fileName: string) =>
-    invoke<string>("print_export_to_app", { doc, format, fileName }),
+  printExportToApp: (
+    doc: unknown,
+    format: "pdf" | "word" | "html" | "md" | "txt",
+    fileName: string,
+  ) => invoke<string>("print_export_to_app", { doc, format, fileName }),
   countText: (text: string) => invoke<number>("count_text", { text }),
   readImportFile: (path: string) => invoke<ImportDoc>("read_import_file", { path }),
   readImportBytes: (name: string, format: string, data: string) =>
@@ -165,7 +184,58 @@ export const api = {
     invoke<string>("sync_http_import", { url }),
   syncHttpReceived: (url: string, ok: boolean, error?: string | null) =>
     invoke<void>("sync_http_received", { url, ok, error: error ?? null }),
+
+  // 本机改写模型
+  aiStatus: () => invoke<AiStatus>("ai_status"),
+  aiDownloadModel: () => invoke<void>("ai_download_model"),
+  aiImportModel: (path: string) => invoke<AiStatus>("ai_import_model", { path }),
+  aiRemoveModel: () => invoke<AiStatus>("ai_remove_model"),
+  aiRewrite: (text: string, style: string, hint: string, opts?: { thinking?: boolean; strength?: string; expand?: number }) =>
+    invoke<string>("ai_rewrite", {
+      text,
+      style,
+      hint,
+      thinking: opts?.thinking ?? false,
+      strength: opts?.strength ?? "mid",
+      expand: opts?.expand ?? 2,
+    }),
+  aiBind: (base: string, code: string) => invoke<AiStatus>("ai_bind", { base, code }),
+  aiUnbind: () => invoke<AiStatus>("ai_unbind"),
+  aiShareStatus: () => invoke<ShareStatus>("ai_share_status"),
+  aiShareStart: () => invoke<ShareStatus>("ai_share_start"),
+  aiShareStop: () => invoke<ShareStatus>("ai_share_stop"),
+  aiCancel: () => invoke<void>("ai_cancel"),
+
+  updateCheck: () => invoke<UpdateInfo | null>("update_check"),
+  updateIgnore: (version: string) => invoke<void>("update_ignore", { version }),
+  updateIgnored: () => invoke<string>("update_ignored"),
+  updateDownload: (url: string) => invoke<string>("update_download", { url }),
+  updateInstall: (path: string) => invoke<void>("update_install", { path }),
 };
+
+export interface ShareStatus {
+  running: boolean;
+  url: string;
+  code: string;
+  port: number;
+}
+
+export interface AiStatus {
+  installed: boolean;
+  sizeMb: number;
+  running: boolean;
+  supported: boolean;
+  model: string;
+  path: string;
+  downloading: boolean;
+  gotMb: number;
+  /** local 本机 / remote 绑定电脑 / none 没配置 */
+  mode: "local" | "remote" | "none";
+  bindBase: string;
+  shareRunning: boolean;
+  shareUrl: string;
+  shareCode: string;
+}
 
 export function errText(e: unknown): string {
   if (typeof e === "string") return e;

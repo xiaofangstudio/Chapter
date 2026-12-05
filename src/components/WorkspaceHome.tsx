@@ -13,12 +13,14 @@ import { TransferDialog } from "./TransferDialog";
 import { UserWelcome } from "./UserWelcome";
 import type { LocalProfile } from "../lib/profile";
 import { readPinnedBook, writePinnedBook } from "../lib/bookPin";
+import { last7, requestPinWidget, syncWidget, widgetSupported } from "../lib/widget";
 
 interface Props {
   books: BookSummary[];
   series: SeriesMeta[];
   covers: Record<string, string>;
   totalWords: number;
+  dailyGoal?: number;
   dailyLog: Record<string, number>;
   theme: "light" | "dark";
   profile: LocalProfile;
@@ -164,6 +166,7 @@ export function WorkspaceHome({
   series,
   covers,
   totalWords,
+  dailyGoal,
   dailyLog,
   theme,
   profile,
@@ -410,8 +413,34 @@ export function WorkspaceHome({
   }, [dailyLog, weekLabels]);
 
   const maxBar = Math.max(1, ...weekBars.map((b) => b.value));
-  const goal = 2000;
-  const pct = Math.min(100, Math.round((todayWords / goal) * 100));
+  // 目标跟着书里的设置走，和手机小组件用同一个口径；没有设置时回落到 2000。
+  const goal = Math.max(0, Math.round(dailyGoal || Number(readStorage("chapter.dailyGoal", "2000")) || 2000));
+  const pct = goal > 0 ? Math.min(100, Math.round((todayWords / goal) * 100)) : 0;
+
+  /* 桌面小组件：只把本地统计快照交给原生侧，不联网。
+     桌面端没有这个桥，widgetOn 为 false，整段直接跳过。 */
+  const widgetOn = widgetSupported();
+  const widgetSnapshot = () => {
+    const pinned = readPinnedBook();
+    const current = pinned ? books.find((b) => b.path === pinned) : undefined;
+    return {
+      today: todayWords,
+      goal,
+      streak,
+      total: totalWords,
+      book: current?.title ?? books[0]?.title ?? "",
+      days: last7(dailyLog),
+    };
+  };
+
+  useEffect(() => {
+    if (!widgetOn) return;
+    const timer = window.setTimeout(() => {
+      syncWidget(widgetSnapshot());
+    }, 700);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [widgetOn, todayWords, streak, totalWords, dailyLog, books, goal]);
 
   const last30 = useMemo(() => {
     const out: { key: string; label: string; value: number }[] = [];
@@ -919,6 +948,18 @@ which === "transfer" ? (
                         ? `${t("今天已经写了")} ${fmtWords(todayWords)} ${t("字")}${streak > 1 ? `，${t("连续")} ${streak} ${t("天")}` : ""}。`
                         : t("还没落笔。哪怕只写一段，也比空白好。")}
                     </p>
+                    {widgetOn && (
+                      <button
+                        className="wb-widget-add"
+                        onClick={() => {
+                          syncWidget(widgetSnapshot());
+                          requestPinWidget();
+                        }}
+                      >
+                        <Icon name="pin" size={13} />
+                        {t("添加到桌面")}
+                      </button>
+                    )}
                   </>
                 )}
               </section>

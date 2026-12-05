@@ -1,6 +1,6 @@
 [package]
 name = "chapter"
-version = "2.8.1"
+version = "2.9.0"
 description = "Chapter · 小方工作室出品 · 全中文、永久免费开源（MIT）的长篇小说写作工作台"
 authors = ["小方工作室"]
 license = "MIT"
@@ -31,7 +31,7 @@ tiny_http = "0.12"
 sha2 = "0.10"
 fastrand = "2"
 # 手机扫完二维码后，配对接口走 Rust 原生 HTTP，避开 WebView 的跨域与明文限制
-reqwest = { version = "0.12", default-features = false, features = ["json", "charset", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "charset", "stream", "blocking", "rustls-tls"] }
 tauri-plugin-sharekit = "0.4.0-rc.8"
 tauri-plugin-stt = { path = "vendor/tauri-plugin-stt" }
 tauri-plugin-clipboard-manager = "2.1.0-beta.7"
@@ -42,6 +42,16 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# 本机内存紧张时，给超大依赖拆更多 codegen unit，降低单次 rustc 峰值
+[profile.release.package.tauri]
+codegen-units = 16
+
+[profile.release.package.tauri-runtime-wry]
+codegen-units = 16
+
+[profile.release.package.wry]
+codegen-units = 16
 
 
 

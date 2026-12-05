@@ -1,0 +1,13 @@
+{
+  "version": "2.9.0",
+  "date": "2026-12-05",
+  "notes": "长文改写满帧、引擎闲置自动回收、新增可用更新检查",
+  "downloads": {
+    "windows": "https://github.com/xiaofang-studio/chapter/releases/download/v2.9.0/Chapter_2.9.0_x64-setup.exe",
+    "windowsArm": "https://github.com/xiaofang-studio/chapter/releases/download/v2.9.0/Chapter_2.9.0_arm64_en-US.msi",
+    "linux": "https://github.com/xiaofang-studio/chapter/releases/download/v2.9.0/Chapter_2.9.0_amd64.AppImage",
+    "macos": "https://github.com/xiaofang-studio/chapter/releases/download/v2.9.0/Chapter_2.9.0_universal.dmg",
+    "macosArm": "https://github.com/xiaofang-studio/chapter/releases/download/v2.9.0/Chapter_2.9.0_universal.dmg",
+    "android": "https://github.com/xiaofang-studio/chapter/releases/download/v2.9.0/Chapter_2.9.0_x86_64.apk"
+  }
+}

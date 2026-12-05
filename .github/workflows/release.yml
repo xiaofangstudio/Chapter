@@ -1,0 +1,125 @@
+name: Build & Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            name: windows-x64
+            target: ""
+            bundles: nsis
+          - platform: windows-latest
+            name: windows-arm64
+            target: aarch64-pc-windows-msvc
+            bundles: msi
+          - platform: ubuntu-24.04
+            name: linux-x64
+            target: ""
+            bundles: deb,appimage
+          - platform: ubuntu-24.04-arm
+            name: linux-arm64
+            target: ""
+            bundles: deb,appimage
+          - platform: macos-14
+            name: macos-universal
+            target: universal-apple-darwin
+            bundles: dmg
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Windows arm64 目标
+        if: matrix.name == 'windows-arm64'
+        run: rustup target add aarch64-pc-windows-msvc
+
+      - name: Linux 依赖
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libclang-dev \
+            build-essential \
+            pkg-config
+          # 24.04 用 ayatana 版，22.04 用老名字，装到哪个算哪个
+          sudo apt-get install -y libayatana-appindicator3-dev || sudo apt-get install -y libappindicator3-dev
+
+      - name: Windows 找 LLVM（whisper 的 bindgen 要用）
+        if: startsWith(matrix.platform, 'windows')
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\Program Files\LLVM\bin\libclang.dll") {
+            "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            choco install llvm -y --no-progress
+            "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      - name: macOS 找 libclang
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          SDK=$(xcrun --show-sdk-path)
+          echo "LIBCLANG_PATH=$SDK/usr/lib" >> $GITHUB_ENV
+          # universal 需要先装两个 target，工具链那步已经带了
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - run: npm ci
+
+      - name: 打包
+        shell: bash
+        run: |
+          ARGS="--bundles ${{ matrix.bundles }}"
+          if [ -n "${{ matrix.target }}" ]; then ARGS="$ARGS --target ${{ matrix.target }}"; fi
+          npm run tauri build -- $ARGS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chapter-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            src-tauri/target/**/bundle/nsis/*.exe
+            src-tauri/target/**/bundle/msi/*.msi
+            src-tauri/target/**/bundle/dmg/*.dmg
+            src-tauri/target/**/bundle/deb/*.deb
+            src-tauri/target/**/bundle/appimage/*.AppImage
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Chapter ${{ github.ref_name }}
+          draft: false
+          generate_release_notes: true
+          files: artifacts/**/*

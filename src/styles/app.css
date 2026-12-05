@@ -60,6 +60,8 @@ textarea,
 .body,
 .ch-title {
   user-select: text;
+  /* 能敲字的地方就得是 I 形光标，不能沿用外层默认箭头 */
+  cursor: text;
 }
 
 *::-webkit-scrollbar {
@@ -1626,12 +1628,37 @@ textarea.input {
   gap: 5px;
   color: var(--text-2);
   font-size: var(--fs-xs);
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform 90ms var(--ease-out, ease-out),
+    box-shadow 140ms var(--ease);
+}
+
+/* 点得动：按下就缩一下、底色亮一下，手指和鼠标都有即时反馈 */
+.tbtn:active {
+  transform: scale(0.93);
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.tbtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .tbtn:hover {
   background: var(--hover);
   color: var(--text);
+}
+
+.tbtn:hover:active,
+.tbtn.on:active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .font-step {
@@ -6590,6 +6617,30 @@ html[data-bg="image"] .welcome {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 手机端把写作小组件钉到桌面：一颗安静的胶囊按钮，不抢正文的注意力 */
+.wb-widget-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+  padding: 5px 11px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 90ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.wb-widget-add:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+.wb-widget-add:active {
+  transform: scale(0.96);
 }
 
 @media (min-height: 900px) {
@@ -12847,6 +12898,12 @@ body.stage-live .near-aura {
 }
 .editor-toolbar .divider-v { margin: 0 10px; opacity: 0.6; }
 
+/* 文字按钮不许被挤成竖排：宽了横滚，也不收缩、不折行 */
+.editor-toolbar { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.editor-toolbar::-webkit-scrollbar { display: none; }
+.editor-toolbar .tb-group { flex: 0 0 auto; }
+.editor-toolbar .tbtn { flex: 0 0 auto; white-space: nowrap; }
+
 
 /* ───────────────── 手机互传 ───────────────── */
 .transfer-modal {
@@ -14580,4 +14637,200 @@ sup.fn-ref:hover { text-decoration: underline; }
   margin-top: 2px;
   font-size: 11.5px;
   color: var(--text-4);
+}
+
+/* ── 导出中心（对齐 Penna 的「导出」页：格式卡片 + 范围 + 直接出稿） ── */
+.ps-ex-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(24, 18, 12, 0.42);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: ps-in 160ms var(--ease-out) both;
+}
+.ps-ex {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.45);
+}
+.ps-ex-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 10px;
+}
+.ps-ex-eyebrow {
+  font-size: 8.5px;
+  letter-spacing: 0.18em;
+  color: var(--text-4);
+}
+.ps-ex-head h3 {
+  margin: 3px 0 0;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+.ps-ex-sec {
+  padding: 10px 18px 12px;
+  border-top: 1px solid var(--border);
+}
+.ps-ex-sec h4 {
+  margin: 0 0 10px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--text-4);
+}
+.ps-ex-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.ps-ex-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 12px 11px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-2);
+  text-align: left;
+  transition: border-color 0.16s, transform 0.16s, background 0.16s;
+}
+.ps-ex-card:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.ps-ex-card.on {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface-2));
+}
+.ps-ex-card b {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.ps-ex-card em {
+  font-style: normal;
+  font-size: 9px;
+  line-height: 1.5;
+  color: var(--text-4);
+}
+.ps-ex-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.ps-ex-scope {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+.ps-ex-scope button {
+  flex: 1;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.ps-ex-scope button.on {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.ps-ex-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.ps-ex-range select {
+  flex: 1;
+  min-width: 0;
+}
+.ps-ex-range span {
+  font-size: 9px;
+  color: var(--text-4);
+}
+.ps-ex-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--border);
+}
+.ps-ex-meta {
+  font-size: 9px;
+  letter-spacing: 0.02em;
+  color: var(--text-4);
+}
+.ps-ex-note {
+  padding: 0 18px 14px;
+  font-size: 10px;
+  color: var(--text-4);
+}
+@media (max-width: 820px) {
+  .ps-ex-mask {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .ps-ex {
+    width: 100%;
+    max-height: 88vh;
+    border-radius: 16px 16px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .ps-ex-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ps-ex-card {
+    padding: 12px 10px;
+  }
+  .ps-quick {
+    display: none;
+  }
+}
+@media (max-width: 820px) {
+  /* 手机上「快导」和格式分段都收起来，只留一个导出按钮，别把顶栏挤成两行按钮。 */
+  .ps-top-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ps-top-actions .ps-target {
+    display: none;
+  }
+  .ps-ex-card b {
+    font-size: 13px;
+  }
+  .ps-ex-card em {
+    font-size: 10px;
+  }
+  .ps-ex-scope button {
+    height: 32px;
+    font-size: 12px;
+  }
 }

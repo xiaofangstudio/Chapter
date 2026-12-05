@@ -5,6 +5,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { shareFile } from "@choochmeque/tauri-plugin-sharekit-api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
+import { last7, readWidgetTheme, streakOf, syncWidget } from "./lib/widget";
 import type {
   AccentTheme,
   BookMeta,
@@ -108,6 +109,7 @@ import { TransferDialog } from "./components/TransferDialog";
 import { PhonePairPage } from "./components/PhonePairPage";
 import { QrScanner } from "./components/QrScanner";
 import { MobileSelectBridge } from "./components/MobileSelectBridge";
+import { UpdateCenter } from "./components/UpdateCenter";
 import { applyAppData, clearAppData } from "./lib/appdata";
 
 function isPhoneDevice() {
@@ -572,7 +574,9 @@ export default function App() {
     };
   }, []);
   const [matterDialog, setMatterDialog] = useState(false);
-  const [printStudio, setPrintStudio] = useState<null | "pdf" | "word">(null);
+  const [printStudio, setPrintStudio] = useState<
+    null | { target: "pdf" | "word"; preset?: "submit"; auto?: boolean; openCenter?: boolean }
+  >(null);
   const [settingsSection, setSettingsSection] = useState<
     "appearance" | "writing" | "ai" | "git" | "about"
   >("appearance");
@@ -2949,6 +2953,25 @@ export default function App() {
     [flat],
   );
 
+  /* 手机端桌面小组件：正文里写下的字也要能反映到桌面，
+     不必等工作台重新渲染。只在 Android 生效，桌面端这个桥不存在。 */
+  useEffect(() => {
+    if (!IS_ANDROID_APP) return;
+    const timer = window.setTimeout(() => {
+      const today = dateKey();
+      syncWidget({
+        today: dailyLog[today] ?? 0,
+        goal: project?.meta.dailyGoal && project.meta.dailyGoal > 0 ? project.meta.dailyGoal : 2000,
+        streak: streakOf(dailyLog),
+        total: bookWords,
+        book: project?.meta.title ?? "",
+        days: last7(dailyLog),
+        theme: readWidgetTheme(),
+      });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [dailyLog, bookWords, project?.meta.dailyGoal, project?.meta.title, theme, accent, uiStyle]);
+
   /* 全书工具（检索替换 / 人名统一）用的章列表：卷名 + 标题 + 正文都在内存里。 */
   const toolChapters = useMemo<ToolChapter[]>(() => {
     if (!project) return [];
@@ -3065,7 +3088,9 @@ export default function App() {
           setModal(null);
           setComicExportSignal((n) => n + 1);
         } else {
-          setModal("export");
+          /* 小说直接进导出中心：格式、范围、拆卷都在一页里，不再先过一个格式弹窗。 */
+          setModal(null);
+          setPrintStudio({ target: "pdf", openCenter: true });
         }
         break;
       case "versions":
@@ -3099,6 +3124,7 @@ export default function App() {
   return (
     <div className="app">
       <AmbientBackdrop scene={scene} />
+      <UpdateCenter />
       <GlobalContextMenu />
       <MobileSelectBridge />
       <input
@@ -3205,7 +3231,7 @@ export default function App() {
                 setModal(null);
                 setComicExportSignal((n) => n + 1);
               } else {
-                setModal("export");
+                setPrintStudio({ target: "pdf", openCenter: true });
               }
             }}
             onImport={() => void pickImport("append")}
@@ -3733,8 +3759,9 @@ export default function App() {
           kind={project.meta.kind === "comic" ? "comic" : "novel"}
           onClose={closeModal}
           onExport={doExport}
-          onPrint={(f) => {
-            setPrintStudio(f);
+          onPrint={(f, preset, auto) => {
+            /* 自打印＝进排版台顺手把导出中心弹出来；投稿稿保持一键直接出稿。 */
+            setPrintStudio({ target: f, preset, auto, openCenter: !preset });
             closeModal();
           }}
         />
@@ -3930,7 +3957,10 @@ export default function App() {
         <Suspense fallback={null}>
           <PrintStudio
             project={project}
-            target={printStudio}
+            target={printStudio.target}
+            preset={printStudio.preset}
+            autoExport={printStudio.auto}
+            openCenter={printStudio.openCenter}
             initialChapter={activeId ?? undefined}
             coverSrc={covers[project.path] ?? ""}
             onClose={() => setPrintStudio(null)}
