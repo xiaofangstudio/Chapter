@@ -6,6 +6,7 @@ import { resolveCoverTemplate } from "../lib/coverLibrary";
 import { t } from "../lib/i18n";
 import { Icon } from "./Icon";
 import { NovelCover } from "./NovelCover";
+import { ContextMenu, type MenuItem } from "./ContextMenu";
 
 /** 书籍厚度跟字数走：10 万字约 1.8cm 的视觉比例，100 万字到上限。 */
 export function spineDepth(words: number): number {
@@ -95,6 +96,8 @@ interface BookStageProps {
   originRect?: DOMRect | null;
   onClose: () => void;
   onEnter: (book: BookSummary) => void;
+  /** 长按书脊 / 点「更多」时交给外层走删除确认。 */
+  onDeleteBook?: (book: BookSummary) => void;
 }
 
 interface FlightState {
@@ -119,7 +122,7 @@ function coverFor(book: BookSummary, covers: Record<string, string>): string | u
   return covers[book.path];
 }
 
-export function BookStage({ books, covers, initialPath, originRect, onClose, onEnter }: BookStageProps) {
+export function BookStage({ books, covers, initialPath, originRect, onClose, onEnter, onDeleteBook }: BookStageProps) {
   const initial = Math.max(
     0,
     books.findIndex((b) => b.path === initialPath),
@@ -132,6 +135,10 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
   const [entering, setEntering] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [lite, setLite] = useState(false);
+  // 长按书脊 / 点「更多」出的操作面板（手机上是贴底面板，电脑上是浮层菜单）
+  const [bookMenu, setBookMenu] = useState<{ x: number; y: number; book: BookSummary } | null>(null);
+  const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const menuSuppress = useRef(false);
   const [flight, setFlight] = useState<FlightState | null>(
     originRect ? { phase: "in", rect: originRect } : null,
   );
@@ -169,6 +176,63 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
 
   const focused = books[focus];
 
+  /** 长按书脊 520ms 出操作面板；移动超过 10px 当作翻书拖拽，不算长按。 */
+  const longPress = (book: BookSummary) => ({
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.pointerType === "mouse") return;
+      if (pressRef.current) window.clearTimeout(pressRef.current.timer);
+      const x = e.clientX;
+      const y = e.clientY;
+      const timer = window.setTimeout(() => {
+        pressRef.current = null;
+        menuSuppress.current = true;
+        window.setTimeout(() => {
+          menuSuppress.current = false;
+        }, 500);
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          /* 没有震动马达就算了 */
+        }
+        setBookMenu({ x, y, book });
+      }, 520);
+      pressRef.current = { timer, x, y };
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      const st = pressRef.current;
+      if (!st) return;
+      if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+    onPointerUp: () => {
+      const st = pressRef.current;
+      if (st) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+    onPointerCancel: () => {
+      const st = pressRef.current;
+      if (st) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+    onPointerLeave: () => {
+      const st = pressRef.current;
+      if (st) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+  });
+
+  const menuItems = (book: BookSummary): MenuItem[] => [
+    { label: t("打开这本书"), icon: "book", onClick: () => onEnter(book) },
+    { label: t("删除这本书"), icon: "trash", danger: true, onClick: () => onDeleteBook?.(book) },
+  ];
   const visible = useMemo(() => {
     const side = lite ? 2 : 3;
     const from = Math.max(0, focus - side);
@@ -818,7 +882,11 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
                 type="button"
                 className={`book2d-card${i === focus ? " is-focus" : ""}`}
                 style={{ animationDelay: `${Math.min(i, 10) * 24}ms` }}
-                onClick={() => openBook(i)}
+                onClick={() => {
+                  if (menuSuppress.current) return;
+                  openBook(i);
+                }}
+                {...longPress(b)}
               >
                 <span className="book2d-cover">
                   <NovelCover
@@ -851,11 +919,33 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
                   : `${focused.chapterCount} ${t("章")} · ${fmtWords(focused.words)} ${t("字")}`}
               </span>
             </div>
-            <button className="btn btn-primary book2d-enter" onClick={() => openBook(focus)} disabled={entering}>
-              {t("进入这本书")}
-              <Icon name="arrow" size={14} />
-            </button>
+            <div className="book2d-detail-actions">
+              <button
+                className="icon-btn book2d-more"
+                type="button"
+                title={t("更多")}
+                aria-label={t("更多")}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setBookMenu({ x: r.left, y: r.top, book: focused });
+                }}
+              >
+                <Icon name="more" size={16} />
+              </button>
+              <button className="btn btn-primary book2d-enter" onClick={() => openBook(focus)} disabled={entering}>
+                {t("进入这本书")}
+                <Icon name="arrow" size={14} />
+              </button>
+            </div>
           </div>
+        )}
+        {bookMenu && (
+          <ContextMenu
+            x={bookMenu.x}
+            y={bookMenu.y}
+            items={menuItems(bookMenu.book)}
+            onClose={() => setBookMenu(null)}
+          />
         )}
       </div>
     );
@@ -926,8 +1016,14 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
                 }}
                 data-stage-book={i}
                 className={`book-slot${isFocus ? " is-focus" : ""}`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setBookMenu({ x: e.clientX, y: e.clientY, book: b });
+                }}
+                {...longPress(b)}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (menuSuppress.current) return;
                   if (suppressClick.current) {
                     suppressClick.current = false;
                     return;
@@ -984,6 +1080,19 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
                 {t("最近更新")} {new Date(focused.updatedAt).toLocaleDateString("zh-CN")}
               </span>
             </div>
+          <div className="book-focus-info-actions">
+            <button
+              className="icon-btn book-focus-more"
+              type="button"
+              title={t("更多")}
+              aria-label={t("更多")}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setBookMenu({ x: r.left, y: r.bottom + 6, book: focused });
+              }}
+            >
+              <Icon name="more" size={16} />
+            </button>
             <button
               className="btn btn-primary book-focus-enter"
               onClick={() => void enter()}
@@ -992,6 +1101,7 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
               {t("进入这本书")}
               <Icon name="arrow" size={14} />
             </button>
+          </div>
           </div>
         )}
       </div>
@@ -1033,6 +1143,14 @@ export function BookStage({ books, covers, initialPath, originRect, onClose, onE
             loading="eager"
           />
         </div>
+      )}
+      {bookMenu && (
+        <ContextMenu
+          x={bookMenu.x}
+          y={bookMenu.y}
+          items={menuItems(bookMenu.book)}
+          onClose={() => setBookMenu(null)}
+        />
       )}
     </div>
   );

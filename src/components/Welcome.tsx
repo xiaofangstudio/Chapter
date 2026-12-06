@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import type { BookSummary, UiLanguage } from "../types";
 import { fmtWords, relTime } from "../lib/text";
 import { t } from "../lib/i18n";
@@ -55,6 +56,53 @@ export function Welcome({
   language,
 }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; book: BookSummary } | null>(null);
+  // 手机端长按书卡：按住 520ms 弹出同一张操作面板，再走一次删除确认
+  const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const pressFired = useRef(false);
+  const longPress = (book: BookSummary) => ({
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.pointerType === "mouse") return;
+      if (pressRef.current) window.clearTimeout(pressRef.current.timer);
+      const x = e.clientX;
+      const y = e.clientY;
+      const timer = window.setTimeout(() => {
+        pressRef.current = null;
+        pressFired.current = true;
+        window.setTimeout(() => {
+          pressFired.current = false;
+        }, 500);
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          /* 没有震动马达就算了 */
+        }
+        setMenu({ x, y, book });
+      }, 520);
+      pressRef.current = { timer, x, y };
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      const st = pressRef.current;
+      if (!st) return;
+      if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+    onPointerUp: () => {
+      const st = pressRef.current;
+      if (st) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+    onPointerCancel: () => {
+      const st = pressRef.current;
+      if (st) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+  });
   const [pin, setPin] = useState(readPinnedBook);
   const [welcome, setWelcome] = useState(pickWelcome);
   const welcomeText = t(welcome);
@@ -79,7 +127,7 @@ export function Welcome({
     { label: t("重命名这本书"), icon: "edit", onClick: () => onRename(book) },
     { label: pin === book.path ? t("取消置顶") : t("置顶这本书"), icon: "pin", onClick: () => togglePin(book) },
     { label: t("在文件夹中显示"), icon: "folder", onClick: () => onReveal(book) },
-    { label: t("移到回收站"), icon: "trash", danger: true, onClick: () => onDelete(book) },
+    { label: t("删除这本书"), icon: "trash", danger: true, onClick: () => onDelete(book) },
   ];
 
   const displayBooks = useMemo(() => sortBooksWithPin(books, pin), [books, pin]);
@@ -201,11 +249,15 @@ export function Welcome({
                       key={b.path}
                       className="book-card"
                       style={{ animationDelay: `${Math.min(i, 8) * 40}ms` }}
-                      onClick={() => onOpen(b)}
+                      onClick={() => {
+                        if (pressFired.current) return;
+                        onOpen(b);
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         setMenu({ x: e.clientX, y: e.clientY, book: b });
                       }}
+                      {...longPress(b)}
                     >
                       <div className="book-thumb">
                         <NovelCover

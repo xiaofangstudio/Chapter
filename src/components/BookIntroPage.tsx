@@ -34,6 +34,8 @@ interface Props {
   onRenameVolume?: (id: string) => void;
   onDeleteVolume?: (id: string) => void;
   onMoveVolume?: (fromId: string, toId: string) => void;
+  // 书籍级删除：入口在"更多"面板与作品资料页，真正的二次确认由外层弹窗负责
+  onDeleteBook?: () => void;
 }
 
 export function BookIntroPage(props: Props) {
@@ -527,6 +529,11 @@ export function BookIntroPage(props: Props) {
                 <button className="btn btn-ghost" onClick={props.onSettings}>
                   <Icon name="settings" size={15} />{t("偏好设置")}
                 </button>
+                {props.onDeleteBook && (
+                  <button className="btn btn-ghost intro-m-delete" onClick={props.onDeleteBook}>
+                    <Icon name="trash" size={15} />{t("删除这本书")}
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -807,6 +814,17 @@ export function BookIntroPage(props: Props) {
             <button onClick={() => { setMoreOpen(false); props.onSettings(); }}>
               <Icon name="settings" size={17} />{t("偏好设置")}
             </button>
+            {props.onDeleteBook && (
+              <button
+                className="danger"
+                onClick={() => {
+                  setMoreOpen(false);
+                  props.onDeleteBook?.();
+                }}
+              >
+                <Icon name="trash" size={17} />{t("删除这本书")}
+              </button>
+            )}
             <button className="intro-sheet-cancel" onClick={() => setMoreOpen(false)}>{t("取消")}</button>
           </div>
         </div>

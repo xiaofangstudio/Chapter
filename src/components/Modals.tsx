@@ -984,11 +984,11 @@ export function BookMetaDialog({ meta, outline, onClose, onSave, onDelete }: Boo
           <div className="bookmeta-danger">
             <div>
               <b>{t("删除这本书")}</b>
-              <span>{t("整本工程会移到书库的 .回收站，不会立刻销毁；需要时可以手动拿回来。")}</span>
+              <span>{t("整本工程会移到书库的 .回收站，不会立刻销毁；要彻底删掉再去回收站清空。")}</span>
             </div>
             <button className="btn btn-ghost bookmeta-danger-btn" onClick={onDelete}>
               <Icon name="trash" size={15} />
-              {t("移到回收站")}
+              {t("删除这本书")}
             </button>
           </div>
         )}

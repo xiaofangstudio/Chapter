@@ -2465,8 +2465,8 @@ export default function App() {
     if (!p) return;
     setConfirm({
       title: `删除《${p.meta.title}》？`,
-      message: t("整本工程会移到书库的 .回收站 文件夹，不会立刻销毁；需要时可以手动拿回来。"),
-      confirmText: t("移到回收站"),
+      message: t("整本工程会移到书库的 .回收站 文件夹，不会立刻销毁；要彻底删掉再去回收站清空。"),
+      confirmText: t("删除"),
       danger: true,
       onOk: async () => {
         setConfirm(null);
@@ -3197,6 +3197,7 @@ export default function App() {
             onRenameVolume={renameVolume}
             onDeleteVolume={deleteVolume}
             onMoveVolume={moveVolume}
+            onDeleteBook={deleteBook}
           />
           </Suspense>
         ) : (
@@ -3548,8 +3549,8 @@ export default function App() {
           onDeleteBook={(b) => {
             setConfirm({
               title: tf("删除《{title}》？", { title: b.title }),
-              message: t("整本工程会移到书库的 .回收站，不会立刻销毁。"),
-              confirmText: t("移到回收站"),
+              message: t("整本工程会移到书库的 .回收站，不会立刻销毁；要彻底删掉再去回收站清空。"),
+              confirmText: t("删除"),
               danger: true,
               onOk: async () => {
                 setConfirm(null);
@@ -3635,8 +3636,8 @@ export default function App() {
           onDelete={(b) => {
             setConfirm({
               title: tf("删除《{title}》？", { title: b.title }),
-              message: t("整本工程会移到书库的 .回收站，不会立刻销毁。"),
-              confirmText: t("移到回收站"),
+              message: t("整本工程会移到书库的 .回收站，不会立刻销毁；要彻底删掉再去回收站清空。"),
+              confirmText: t("删除"),
               danger: true,
               onOk: async () => {
                 setConfirm(null);

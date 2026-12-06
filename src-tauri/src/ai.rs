@@ -10,12 +10,13 @@
 //!      nativeLibraryDir 直接执行；每次改写结束立刻 kill，不常驻。
 
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -31,6 +32,8 @@ const SHARE_PORT: u16 = 18768;
 
 static SERVER: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
 static CANCEL: AtomicBool = AtomicBool::new(false);
+/// 真的有下载任务在跑（不是"有断点"）。断点看 .part.meta，两者不能混。
+static DL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SHARE: OnceLock<Mutex<Option<ShareRuntime>>> = OnceLock::new();
 
 fn server_slot() -> &'static Mutex<Option<Child>> {
@@ -840,8 +843,16 @@ pub struct AiStatus {
 fn status_for(app: &AppHandle) -> AiStatus {
     let p = model_path(&app);
     let q = part_path(&app);
+    let dir = models_dir(&app);
     let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
     let part = fs::metadata(&q).map(|m| m.len()).unwrap_or(0);
+    let has_meta = dl_meta_path(&dir).exists();
+    // 分片下载会预先把 .part 撑到满长，不能拿它的大小当进度；有 meta 就按片记账。
+    let got = if has_meta {
+        downloaded_bytes(&dir, MODEL_BYTES, DL_CHUNK)
+    } else {
+        part.min(MODEL_BYTES)
+    };
     let bind = read_bind(&app);
     let local_ok = size > 1_000_000 && runtime_ready(&app);
     let mode = if bind.is_some() {
@@ -859,8 +870,8 @@ fn status_for(app: &AppHandle) -> AiStatus {
         supported: runtime_ready(&app),
         model: MODEL_FILE.to_string(),
         path: p.to_string_lossy().to_string(),
-        downloading: part > 0 && part < MODEL_BYTES,
-        got_mb: part / (1024 * 1024),
+        downloading: DL_ACTIVE.load(Ordering::Relaxed) && size < MODEL_BYTES,
+        got_mb: got / (1024 * 1024),
         mode: mode.to_string(),
         bind_base: bind.map(|b| b.base).unwrap_or_default(),
         share_running: share.running,
@@ -897,80 +908,465 @@ pub fn ai_unbind(app: AppHandle) -> AiStatus {
     status_for(&app)
 }
 
-/// 下载模型：只写本机数据目录，边下边把已完成的字节数发回界面。
+// ───────────────────── 模型下载：并行分片 + 断点续传 ─────────────────────
+// 单连接拉 500 MB 顶多吃一条 TCP，国内镜像常常几十 KB/s。切成 2 MB 小片、
+// 8 路并发各走一条连接；每片完成就落盘，断网 / 杀进程 / 切后台回来只补没下完的片。
+const DL_CHUNK: u64 = 2 * 1024 * 1024;
+const DL_PARALLEL: usize = 8;
+const DL_RETRY: usize = 3;
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct DlMeta {
+    total: u64,
+    chunk: u64,
+    #[serde(default)]
+    done: Vec<u64>,
+    #[serde(default)]
+    partial: BTreeMap<String, u64>,
+}
+
+fn dl_meta_path(dir: &Path) -> PathBuf {
+    dir.join(format!("{MODEL_FILE}.part.meta"))
+}
+
+fn read_meta(dir: &Path) -> Option<DlMeta> {
+    serde_json::from_str(&fs::read_to_string(dl_meta_path(dir)).ok()?).ok()
+}
+
+fn write_meta(dir: &Path, m: &DlMeta) {
+    if let Ok(s) = serde_json::to_string(m) {
+        let _ = fs::write(dl_meta_path(dir), s);
+    }
+}
+
+fn shard_count(total: u64, chunk: u64) -> u64 {
+    (total + chunk - 1) / chunk
+}
+
+fn shard_span(idx: u64, total: u64, chunk: u64) -> (u64, u64) {
+    let s = idx * chunk;
+    (s, (s + chunk).min(total))
+}
+
+/// 已经落在盘上的字节：完成片 + 各片内已写部分。
+fn downloaded_bytes(dir: &Path, total: u64, chunk: u64) -> u64 {
+    let Some(m) = read_meta(dir) else {
+        return 0;
+    };
+    if m.total != total || m.chunk != chunk {
+        return 0;
+    }
+    let mut n = 0u64;
+    for i in &m.done {
+        let (s, e) = shard_span(*i, total, chunk);
+        n += e.saturating_sub(s);
+    }
+    for (k, v) in &m.partial {
+        if let Ok(i) = k.parse::<u64>() {
+            let (s, e) = shard_span(i, total, chunk);
+            n += (*v).min(e.saturating_sub(s));
+        }
+    }
+    n.min(total)
+}
+
+/// 探源：HEAD 拿总长；不认就发一个 0-0 的 Range，从 Content-Range 里抠出总长。
+fn probe_source(client: &reqwest::blocking::Client) -> Result<(u64, bool), String> {
+    if let Ok(r) = client.head(MODEL_URL).send() {
+        if r.status().is_success() {
+            if let Some(n) = r.content_length() {
+                if n > 1_000_000 {
+                    return Ok((n, true));
+                }
+            }
+        }
+    }
+    let r = client
+        .get(MODEL_URL)
+        .header("Range", "bytes=0-0")
+        .send()
+        .map_err(|e| format!("连不上模型源：{e}"))?;
+    if r.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        if let Some(total) = r
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            return Ok((total, true));
+        }
+    }
+    Ok((r.content_length().unwrap_or(MODEL_BYTES), false))
+}
+
+/// 拉一片：从片内断点续写，写完把片号记进 meta。
+fn fetch_shard(
+    client: &reqwest::blocking::Client,
+    part: &Path,
+    idx: u64,
+    s: u64,
+    e: u64,
+    got: &AtomicU64,
+    meta: &Mutex<DlMeta>,
+) -> Result<(), String> {
+    let span = e.saturating_sub(s);
+    let have = meta
+        .lock()
+        .unwrap()
+        .partial
+        .get(&idx.to_string())
+        .copied()
+        .unwrap_or(0)
+        .min(span);
+    if have >= span {
+        let mut m = meta.lock().unwrap();
+        if !m.done.contains(&idx) {
+            m.done.push(idx);
+        }
+        return Ok(());
+    }
+    let from = s + have;
+    let resp = client
+        .get(MODEL_URL)
+        .header("Range", format!("bytes={from}-{}", e - 1))
+        .send()
+        .map_err(|err| format!("第 {idx} 片连不上：{err}"))?;
+    if resp.status() == reqwest::StatusCode::OK {
+        return Err("模型源不支持分片下载".into());
+    }
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(format!("第 {idx} 片返回 {}", resp.status()));
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(part)
+        .map_err(|err| err.to_string())?;
+    file.seek(SeekFrom::Start(from))
+        .map_err(|err| err.to_string())?;
+    let mut body = resp.take(span - have);
+    let mut buf = vec![0u8; 128 * 1024];
+    let mut written = 0u64;
+    loop {
+        if CANCEL.load(Ordering::Relaxed) {
+            let mut m = meta.lock().unwrap();
+            m.partial.insert(idx.to_string(), have + written);
+            write_meta(part.parent().unwrap(), &m);
+            return Err("已取消下载".into());
+        }
+        let n = match body.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) => {
+                let mut m = meta.lock().unwrap();
+                m.partial.insert(idx.to_string(), have + written);
+                write_meta(part.parent().unwrap(), &m);
+                return Err(format!("第 {idx} 片断了：{err}"));
+            }
+        };
+        file.write_all(&buf[..n]).map_err(|err| err.to_string())?;
+        written += n as u64;
+        got.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    file.flush().ok();
+    if written < span - have {
+        let mut m = meta.lock().unwrap();
+        m.partial.insert(idx.to_string(), have + written);
+        write_meta(part.parent().unwrap(), &m);
+        return Err(format!("第 {idx} 片只收到 {} / {} 字节", have + written, span));
+    }
+    let mut m = meta.lock().unwrap();
+    m.partial.remove(&idx.to_string());
+    if !m.done.contains(&idx) {
+        m.done.push(idx);
+    }
+    write_meta(part.parent().unwrap(), &m);
+    Ok(())
+}
+
+fn download_shards(
+    app: &AppHandle,
+    part: &Path,
+    done: &Path,
+    total: u64,
+    client: reqwest::blocking::Client,
+) -> Result<(), String> {
+    let dir = part.parent().unwrap().to_path_buf();
+    let chunk = DL_CHUNK;
+    let count = shard_count(total, chunk);
+    let mut meta = read_meta(&dir)
+        .filter(|m| m.total == total && m.chunk == chunk)
+        .unwrap_or(DlMeta {
+            total,
+            chunk,
+            ..Default::default()
+        });
+    meta.done.sort_unstable();
+    meta.done.dedup();
+    meta.done.retain(|i| *i < count);
+
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(part)
+        .map_err(|e| e.to_string())?;
+    if f.metadata().map(|m| m.len()).unwrap_or(0) != total {
+        f.set_len(total).map_err(|e| e.to_string())?;
+    }
+    drop(f);
+
+    let queue: VecDeque<u64> = (0..count).filter(|i| !meta.done.contains(i)).collect();
+    if queue.is_empty() {
+        let _ = fs::remove_file(done);
+        fs::rename(part, done).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(dl_meta_path(&dir));
+        return Ok(());
+    }
+
+    let base = downloaded_bytes(&dir, total, chunk);
+    let already_done = meta.done.len() as u64;
+    let got = Arc::new(AtomicU64::new(base));
+    let done_count = Arc::new(AtomicU64::new(already_done));
+    let queue = Arc::new(Mutex::new(queue));
+    let meta_l = Arc::new(Mutex::new(meta));
+    let err_l: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let fin = Arc::new(AtomicBool::new(false));
+
+    // 进度：每 200 ms 把累计字节、速度、完成片数推给发起下载的那个页面。
+    {
+        let app = app.clone();
+        let got = got.clone();
+        let done_count = done_count.clone();
+        let fin = fin.clone();
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            let mut last_got = got.load(Ordering::Relaxed);
+            while !fin.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+                let now = Instant::now();
+                let g = got.load(Ordering::Relaxed);
+                let dt = now.duration_since(last).as_secs_f64().max(0.001);
+                let speed = ((g.saturating_sub(last_got)) as f64 / dt) as u64;
+                last = now;
+                last_got = g;
+                let _ = app.emit(
+                    "ai:download",
+                    serde_json::json!({
+                        "got": g,
+                        "total": total,
+                        "speed": speed,
+                        "shards": count,
+                        "shardsDone": done_count.load(Ordering::Relaxed),
+                        "parallel": DL_PARALLEL,
+                    }),
+                );
+            }
+        });
+    }
+
+    let mut handles = Vec::with_capacity(DL_PARALLEL);
+    for _ in 0..DL_PARALLEL {
+        let queue = queue.clone();
+        let meta_l = meta_l.clone();
+        let err_l = err_l.clone();
+        let got = got.clone();
+        let done_count = done_count.clone();
+        let client = client.clone();
+        let part = part.to_path_buf();
+        handles.push(std::thread::spawn(move || loop {
+            if CANCEL.load(Ordering::Relaxed) || err_l.lock().unwrap().is_some() {
+                break;
+            }
+            let idx = {
+                let mut q = queue.lock().unwrap();
+                match q.pop_front() {
+                    Some(i) => i,
+                    None => break,
+                }
+            };
+            let (s, e) = shard_span(idx, total, chunk);
+            let mut attempt = 0usize;
+            loop {
+                if err_l.lock().unwrap().is_some() || CANCEL.load(Ordering::Relaxed) {
+                    return;
+                }
+                match fetch_shard(&client, &part, idx, s, e, &got, &meta_l) {
+                    Ok(()) => {
+                        done_count.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    }
+                    Err(err) => {
+                        if err.contains("已取消") {
+                            *err_l.lock().unwrap() = Some(err);
+                            return;
+                        }
+                        attempt += 1;
+                        if attempt >= DL_RETRY {
+                            *err_l.lock().unwrap() = Some(err);
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(400 * attempt as u64));
+                    }
+                }
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    fin.store(true, Ordering::Relaxed);
+    let cancelled = CANCEL.load(Ordering::Relaxed);
+    CANCEL.store(false, Ordering::Relaxed);
+    if cancelled {
+        return Err("已取消下载".into());
+    }
+
+    let err = err_l.lock().unwrap().clone();
+    if let Some(err) = err {
+        return Err(err);
+    }
+    let size = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    if size < total {
+        return Err(format!(
+            "模型只下到 {} MB，再点一次会接着下",
+            size / 1048576
+        ));
+    }
+    let _ = fs::remove_file(done);
+    fs::rename(part, done).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(dl_meta_path(&dir));
+    let _ = app.emit(
+        "ai:download",
+        serde_json::json!({
+            "got": total, "total": total, "speed": 0,
+            "shards": count, "shardsDone": count, "parallel": DL_PARALLEL,
+        }),
+    );
+    Ok(())
+}
+
+/// 服务器死活不认 Range 时的退路：单连接，但照旧从 .part 续。
+fn download_single(
+    app: &AppHandle,
+    part: &Path,
+    done: &Path,
+    client: &reqwest::blocking::Client,
+    total_hint: u64,
+) -> Result<(), String> {
+    let mut got: u64 = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    if got >= total_hint {
+        let _ = fs::remove_file(done);
+        fs::rename(part, done).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let mut req = client.get(MODEL_URL);
+    if got > 0 {
+        req = req.header("Range", format!("bytes={got}-"));
+    }
+    let mut resp = req.send().map_err(|e| format!("连不上模型源：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("模型源返回 {}", resp.status()));
+    }
+    let resume = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    let total = if resume {
+        got + resp.content_length().unwrap_or(total_hint - got)
+    } else {
+        got = 0; // 服务器不认 Range，只能从头来，别把两份接在一起
+        resp.content_length().unwrap_or(total_hint)
+    };
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(resume)
+        .truncate(!resume)
+        .open(part)
+        .map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut last = Instant::now();
+    loop {
+        if CANCEL.load(Ordering::Relaxed) {
+            CANCEL.store(false, Ordering::Relaxed);
+            return Err("已取消下载".into());
+        }
+        let n = match resp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => return Err(format!("下载中断：{e}")),
+        };
+        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        got += n as u64;
+        if last.elapsed() > Duration::from_millis(180) {
+            last = Instant::now();
+            let _ = app.emit(
+                "ai:download",
+                serde_json::json!({ "got": got, "total": total, "speed": 0, "parallel": 1 }),
+            );
+        }
+    }
+    file.flush().ok();
+    drop(file);
+    let size = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    if size < total_hint {
+        return Err(format!(
+            "模型只下到 {} MB，再点一次会接着下",
+            size / 1048576
+        ));
+    }
+    let _ = fs::remove_file(done);
+    fs::rename(part, done).map_err(|e| e.to_string())?;
+    let _ = app.emit(
+        "ai:download",
+        serde_json::json!({ "got": size, "total": size, "speed": 0, "parallel": 1 }),
+    );
+    Ok(())
+}
+
+/// 下载模型：8 路分片并行 + 片级断点续传，只写本机数据目录。
 #[tauri::command]
 pub async fn ai_download_model(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    DL_ACTIVE.store(true, Ordering::Relaxed);
+    let out = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let dir = models_dir(&app);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let part = dir.join(format!("{MODEL_FILE}.part"));
         let done = dir.join(MODEL_FILE);
-        let mut got: u64 = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        if got >= MODEL_BYTES {
-            fs::rename(&part, &done).map_err(|e| e.to_string())?;
+        if fs::metadata(&done)
+            .map(|m| m.len() >= MODEL_BYTES)
+            .unwrap_or(false)
+        {
+            let _ = fs::remove_file(dl_meta_path(&dir));
             return Ok(());
         }
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(3600))
+            // 单片 2 MB：25 秒还没收完就是这条连接死了（下限也有 80 KB/s），
+            // 超时后从片内断点重试；点暂停时最迟这么久就能把 worker 叫停。
+            .timeout(Duration::from_secs(25))
+            .pool_max_idle_per_host(DL_PARALLEL * 2)
+            .tcp_nodelay(true)
             .build()
             .map_err(|e| e.to_string())?;
-        let mut req = client.get(MODEL_URL);
-        if got > 0 {
-            req = req.header("Range", format!("bytes={got}-"));
-        }
-        let mut resp = req.send().map_err(|e| format!("连不上模型源：{e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("模型源返回 {}", resp.status()));
-        }
-        let resume = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-        let total = if resume {
-            got + resp.content_length().unwrap_or(MODEL_BYTES - got)
+        let (total, ranged) = probe_source(&client).unwrap_or((MODEL_BYTES, true));
+        let total = if total < 1_000_000 {
+            MODEL_BYTES
         } else {
-            got = 0; // 服务器不认 Range，只能从头来，别把两份接在一起
-            resp.content_length().unwrap_or(MODEL_BYTES)
+            total
         };
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(resume)
-            .truncate(!resume)
-            .open(&part)
-            .map_err(|e| e.to_string())?;
-        let mut buf = vec![0u8; 256 * 1024];
-        let mut last = Instant::now();
-        loop {
-            if CANCEL.load(Ordering::Relaxed) {
-                CANCEL.store(false, Ordering::Relaxed);
-                return Err("已取消下载".into());
-            }
-            let n = match resp.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => return Err(format!("下载中断：{e}")),
-            };
-            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            got += n as u64;
-            if last.elapsed() > Duration::from_millis(180) {
-                last = Instant::now();
-                let _ = app.emit(
-                    "ai:download",
-                    serde_json::json!({ "got": got, "total": total }),
-                );
-            }
+        if !ranged {
+            // 单流不走分片超时，单独给一条长连接。
+            let long = reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(20))
+                .timeout(Duration::from_secs(3600))
+                .build()
+                .map_err(|e| e.to_string())?;
+            return download_single(&app, &part, &done, &long, total);
         }
-        file.flush().ok();
-        drop(file);
-        let size = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        if size < MODEL_BYTES {
-            return Err(format!("模型只下到 {}MB，再点一次会接着下", size / 1048576));
-        }
-        fs::rename(&part, &done).map_err(|e| e.to_string())?;
-        let _ = app.emit("ai:download", serde_json::json!({ "got": size, "total": size }));
-        Ok(())
+        download_shards(&app, &part, &done, total, client)
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await;
+    DL_ACTIVE.store(false, Ordering::Relaxed);
+    out.map_err(|e| e.to_string())?
 }
 
 /// 手动导入：用户在对话框里挑一个 gguf，复制到数据目录。
@@ -990,9 +1386,13 @@ pub fn ai_import_model(app: AppHandle, path: String) -> Result<AiStatus, String>
 /// 删掉本机模型文件，把空间还回去。
 #[tauri::command]
 pub fn ai_remove_model(app: AppHandle) -> AiStatus {
+    // 边下边删会把 .part 写回来，先让下载线程退出
+    CANCEL.store(true, Ordering::Relaxed);
     stop_server();
+    let dir = models_dir(&app);
     let _ = fs::remove_file(model_path(&app));
     let _ = fs::remove_file(part_path(&app));
+    let _ = fs::remove_file(dl_meta_path(&dir));
     status_for(&app)
 }
 

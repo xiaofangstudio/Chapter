@@ -7871,6 +7871,12 @@ body:has(.settings-overlay) .spot-glow {
   opacity: 0;
 }
 
+/* 确认弹窗盖上来时，右下角那支浮动笔会压在按钮上，直接收起来 */
+body:has(.backdrop) .intro-fab,
+body:has(.settings-overlay) .intro-fab {
+  display: none;
+}
+
 .settings-shell {
   width: min(1220px, calc(100vw - 44px));
   height: min(820px, calc(100vh - 44px));
@@ -8025,8 +8031,15 @@ body:has(.settings-overlay) .spot-glow {
 
 .set-switch {
   width: 42px;
+  /* 不能用 flex: 0 0 48px 这种带 basis 的写法：父级一旦是竖排 flex，
+     basis 就变成高度，胶囊被撑成一坨圆。这里锁死尺寸并固定自对齐。 */
+  flex: none;
+  align-self: center;
+  box-sizing: border-box;
   height: 24px;
-  flex: 0 0 auto;
+  min-height: 24px;
+  max-height: 24px;
+  padding: 0;
   border-radius: 999px;
   background: color-mix(in srgb, var(--text-3) 24%, transparent);
   position: relative;
@@ -8041,10 +8054,11 @@ body:has(.settings-overlay) .spot-glow {
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 4px rgba(30, 16, 6, 0.24);
-  transition: transform 160ms var(--ease);
+  /* 用 left 做位移，比 transform 稳：WebView 里合成层偶尔吃掉 transform */
+  transition: left 160ms var(--ease);
 }
 .set-switch.on { background: var(--accent); }
-.set-switch.on i { transform: translateX(18px); }
+.set-switch.on i { left: 21px; }
 
 /* 书籍设置里的删除入口：和保存分开，避免误触 */
 .bookmeta-danger {
@@ -14392,6 +14406,34 @@ sup.fn-ref:hover { text-decoration: underline; }
   gap: 6px;
   padding: 10px 15px;
   font-size: 12.5px;
+}
+
+/* 书脊详情右侧：更多 + 进入，动作排一行 */
+.book2d-detail-actions,
+.book-focus-info-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.book-focus-info-actions {
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.book2d-more,
+.book-focus-more {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  color: var(--text-3);
+}
+
+.book2d-more:hover,
+.book-focus-more:hover {
+  color: var(--text);
+  background: var(--surface-2, rgba(0, 0, 0, 0.04));
 }
 
 .book-focus.is-phone .book-focus-top .icon-btn {

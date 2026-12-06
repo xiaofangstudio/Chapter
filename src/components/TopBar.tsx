@@ -99,7 +99,7 @@ export function TopBar(props: Props) {
     { label: t("版本与回档"), icon: "clock" as const, onClick: onVersions },
     { label: t("版本历史"), icon: "file", onClick: onSnapshots },
     { label: t("回到书籍详情"), icon: "book", onClick: onBack },
-    { label: t("移到回收站"), icon: "trash", danger: true, onClick: onDeleteBook },
+    { label: t("删除这本书"), icon: "trash", danger: true, onClick: onDeleteBook },
   ];
 
   return (

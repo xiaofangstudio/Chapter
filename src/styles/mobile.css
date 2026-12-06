@@ -1562,12 +1562,14 @@ body,
     background: var(--surface);
     box-shadow: none;
     backdrop-filter: none;
-    animation: settingsPageIn 200ms var(--ease-out) both;
+    /* 别用 transform 动画：动画的合成层会和内部滚动容器打架，
+       滚过一段之后触摸命中会整体错位（看得见、点不到）。只用透明度。 */
+    animation: settingsPageIn 180ms var(--ease-out);
   }
 
   @keyframes settingsPageIn {
-    from { opacity: 0; transform: translate3d(0, 10px, 0); }
-    to { opacity: 1; transform: translate3d(0, 0, 0); }
+    from { opacity: 0; }
+    to { opacity: 1; }
   }
 
   .settings-head {
@@ -2534,17 +2536,8 @@ body,
     touch-action: manipulation;
   }
 
-  .paper-scroll,
-  .view-scroll,
-  .workbench,
-  .wb-notes,
-  .settings-scroll,
-  .modal-body,
-  .ps-panel,
-  .ps-stage,
-  .transfer-modal {
-    -webkit-overflow-scrolling: touch;
-  }
+  /* 不再加 -webkit-overflow-scrolling: touch：Android WebView 会因此把这些容器
+     提到独立合成层，滚动之后触摸命中整体上移，出现「看得见、点不到」。 */
 
   .paper-scroll::-webkit-scrollbar,
   .view-scroll::-webkit-scrollbar,
@@ -4285,7 +4278,9 @@ body,
   .set-switch {
     width: 48px;
     height: 28px;
-    flex: 0 0 48px;
+    /* 竖排 flex 下 basis 会变成高度，开关被撑成圆，这里只锁尺寸不锁 basis */
+    flex: none;
+    align-self: flex-start;
   }
 
   .settings-shell .btn-sm,
@@ -5947,12 +5942,16 @@ body,
     flex: 0 0 44px;
   }
 
-  /* 开关保持横向胶囊，别被全局按钮高度撑成圆坨 */
+  /* 开关保持横向胶囊：锁死尺寸，别被父级竖排 flex 的 basis 撑成圆坨 */
   .set-switch {
     width: 46px !important;
     height: 26px !important;
     min-width: 46px !important;
     min-height: 26px !important;
+    max-height: 26px !important;
+    flex: none !important;
+    align-self: flex-start !important;
+    padding: 0 !important;
     border-radius: 999px !important;
   }
 
@@ -5964,7 +5963,8 @@ body,
   }
 
   .set-switch.on i {
-    transform: translateX(20px) !important;
+    left: 24px !important;
+    transform: none !important;
   }
 
   /* 设置页三个页签铺满整行，别在右边空出一截 */
@@ -7469,6 +7469,41 @@ body,
 }
 
 .ai-need-btn:disabled { opacity: 0.7; cursor: default; }
+
+/* 气泡里的模型下载：进度条只在这一页出现，分片并行 + 断点续传的实时状态。 */
+.ai-need-dl { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.ai-need-dl .ai-need-btn { margin-top: 0; }
+.ai-need-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-3, var(--border));
+  overflow: hidden;
+}
+.ai-need-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+.ai-need-meta {
+  font-size: 10.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 设置页的下载状态行：百分比 / 速度 / 分片，同一行，窄屏自动折 */
+.set-ai-dl { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.set-ai-dl .set-ai-progress { margin-top: 0; }
+.set-ai-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 10.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.set-ai-meta > span:empty { display: none; }
 
 .ai-need-tip { display: block; margin-top: 6px; font-size: 11px; color: var(--text-3); }
 

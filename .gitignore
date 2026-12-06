@@ -13,6 +13,10 @@ shots/
 *.log
 npm-debug.log*
 yarn-error.log*
+*.tsbuildinfo
+/vite.config.js
+/vite.config.d.ts
+*.idsig
 
 # ---- 系统与编辑器 ----
 .DS_Store

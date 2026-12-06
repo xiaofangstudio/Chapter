@@ -53,6 +53,68 @@ import {
 const MCP_PORT = 18765;
 const GIT_URL = "https://git-scm.com/download/win";
 
+/** 模型下载的进度帧：分片并行 + 断点续传，进度只落在发起下载的这个页面。 */
+type AiDlTick = {
+  got: number;
+  total: number;
+  speed?: number;
+  shards?: number;
+  shardsDone?: number;
+  parallel?: number;
+};
+
+function sizeText(n: number): string {
+  if (n >= 1073741824) return `${(n / 1073741824).toFixed(2)} GB`;
+  return `${Math.round(n / 1048576)} MB`;
+}
+
+function speedText(n: number): string {
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB/s`;
+  if (n > 0) return `${Math.max(1, Math.round(n / 1024))} KB/s`;
+  return "…";
+}
+
+function AiDlProgress({
+  tick,
+  onPause,
+  pausing,
+}: {
+  tick: AiDlTick;
+  onPause?: () => void;
+  pausing?: boolean;
+}) {
+  const total = tick.total || 0;
+  const pct = total > 0 ? Math.min(100, (tick.got / total) * 100) : 2;
+  const speed = tick.speed || 0;
+  const eta = speed > 0 && total > tick.got ? Math.ceil((total - tick.got) / speed) : 0;
+  return (
+    <div className="set-ai-dl">
+      <div className="set-ai-progress">
+        <div className="set-ai-bar">
+          <i style={{ width: `${pct}%` }} />
+        </div>
+        <span>{total > 0 ? `${Math.floor(pct)}%` : t("连接模型源…")}</span>
+      </div>
+      <div className="set-ai-meta">
+        <span>{total > 0 ? `${sizeText(tick.got)} / ${sizeText(total)}` : ""}</span>
+        <span>{total > 0 ? `${speedText(speed)}${eta ? ` · 约 ${eta < 60 ? `${eta} 秒` : `${Math.ceil(eta / 60)} 分`}` : ""}` : ""}</span>
+        <span>
+          {tick.shards
+            ? `${tick.shardsDone ?? 0} / ${tick.shards} 片 · ${tick.parallel ?? 8} 路`
+            : ""}
+        </span>
+      </div>
+      {onPause && (
+        <div className="set-actions">
+          <button className="btn btn-ghost btn-sm" onClick={onPause} disabled={pausing}>
+            {pausing ? t("正在暂停…") : t("暂停，下次接着下")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Git 的技术名别吓到作者：默认分支显示成“主线”。 */
 function lineLabel(name: string): string {
   if (!name) return t("主线");
@@ -357,7 +419,24 @@ function MobileAiPanel() {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState<"" | "bind" | "unbind" | "remove">("");
   const [askDownload, setAskDownload] = useState(false);
+  const [askRemove, setAskRemove] = useState(false);
   const [dlStarted, setDlStarted] = useState(false);
+  const [aiDl, setAiDl] = useState<AiDlTick | null>(null);
+  const [pausing, setPausing] = useState(false);
+  const dlActive = useRef(false);
+
+  // 进度只在这张卡里回显：换页面就断，回来接着从断点看。
+  useEffect(() => {
+    let alive = true;
+    const un = listen<AiDlTick>("ai:download", (e) => {
+      // 结束后迟到的那一帧别再画回来，否则暂停后进度条会僵在原地。
+      if (alive && dlActive.current) setAiDl(e.payload);
+    });
+    return () => {
+      alive = false;
+      un.then((f) => f()).catch(() => {});
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -418,11 +497,22 @@ function MobileAiPanel() {
     setAskDownload(false);
     setDlStarted(true);
     setErr("");
+    setAiDl({ got: 0, total: 0 });
+    dlActive.current = true;
     // 故意不 await：设置页可以关掉，下载在后台继续；下好也不弹提示
-    api.aiDownloadModel().then(() => refresh()).catch((e) => {
-      setDlStarted(false);
-      setErr(errText(e));
-    });
+    api
+      .aiDownloadModel()
+      .then(() => refresh())
+      .catch((e) => {
+        const msg = errText(e);
+        setDlStarted(false);
+        setErr(msg.includes("已取消") ? t("已暂停，再点下载会从断点接着下。") : msg);
+      })
+      .finally(() => {
+        dlActive.current = false;
+        setAiDl(null);
+        setPausing(false);
+      });
   };
 
   const mode = info?.mode ?? "none";
@@ -513,18 +603,32 @@ function MobileAiPanel() {
               </div>
               <span className="set-ai-state">{t("约 0.5 GB")}</span>
             </div>
+            {err && <p className="set-error">{err}</p>}
             {downloading ? (
               <>
-                <div className="set-ai-progress">
-                  <div className="set-ai-bar"><i style={{ width: `${pct}%` }} /></div>
-                  <span>
-                    {info && info.gotMb > 0
-                      ? `${pct}% · ${info.gotMb} / 508 MB`
-                      : t("正在连模型源…")}
-                  </span>
-                </div>
+                {aiDl ? (
+                  <AiDlProgress
+                    tick={aiDl}
+                    pausing={pausing}
+                    onPause={() => {
+                      setPausing(true);
+                      void api.aiCancel();
+                    }}
+                  />
+                ) : (
+                  <div className="set-ai-progress">
+                    <div className="set-ai-bar">
+                      <i style={{ width: `${pct}%` }} />
+                    </div>
+                    <span>
+                      {info && info.gotMb > 0
+                        ? `${pct}% · ${info.gotMb} / 508 MB · ${t("接着上次的断点")}`
+                        : t("正在连模型源…")}
+                    </span>
+                  </div>
+                )}
                 <p className="set-note ai-calm">
-                  {t("可以退出设置、继续写，甚至切去刷抖音；下载完不会弹任何提示，回到书里选中文字就能改写。")}
+                  {t("分片并行下载，断网或退出后回来会从断点接着下；下载完不会弹任何提示，回到书里选中文字就能改写。")}
                 </p>
               </>
             ) : askDownload ? (
@@ -538,9 +642,27 @@ function MobileAiPanel() {
                 </div>
               </div>
             ) : (
-              <div className="set-actions">
-                <button className="btn btn-primary btn-sm" onClick={() => setAskDownload(true)}>{t("下载 AI")}</button>
-              </div>
+              <>
+                {(info?.gotMb ?? 0) > 0 && (
+                  <div className="set-ai-progress">
+                    <div className="set-ai-bar">
+                      <i style={{ width: `${pct}%` }} />
+                    </div>
+                    <span>{`${pct}% · ${info?.gotMb} / 508 MB · ${t("上次断在这，点下载接着下")}`}</span>
+                  </div>
+                )}
+                <div className="set-actions">
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      if ((info?.gotMb ?? 0) > 0) startDownload();
+                      else setAskDownload(true);
+                    }}
+                  >
+                    {(info?.gotMb ?? 0) > 0 ? t("接着下载") : t("下载 AI")}
+                  </button>
+                </div>
+              </>
             )}
           </div>
         </>
@@ -593,11 +715,32 @@ function MobileAiPanel() {
           <p className="set-note">
             {t("每次改写才把引擎叫起来，出结果立刻关掉；不挂后台，不常驻通知，也不偷偷联网。")}
           </p>
-          <div className="set-actions">
-            <button className="btn btn-ghost btn-sm" onClick={() => void remove()} disabled={busy === "remove"}>
-              {t("删掉，把空间还回去")}
-            </button>
-          </div>
+          {askRemove ? (
+            <div className="ai-confirm">
+              <p>{t("删掉之后要重新下载 0.5 GB 才能再用，书和设置都不受影响。")}</p>
+              <div className="set-actions">
+                <button
+                  className="btn btn-danger btn-sm"
+                  onClick={() => {
+                    setAskRemove(false);
+                    void remove();
+                  }}
+                  disabled={busy === "remove"}
+                >
+                  {busy === "remove" ? t("正在删除…") : t("确认删除")}
+                </button>
+                <button className="btn btn-ghost btn-sm" onClick={() => setAskRemove(false)}>
+                  {t("算了")}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="set-actions">
+              <button className="btn btn-danger btn-sm" onClick={() => setAskRemove(true)}>
+                {t("删除 AI 模型（腾出 507 MB）")}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -632,8 +775,11 @@ function McpPanel({ enabled, onEnabled, projectPath }: {
 
   // 改写模型：装没装、下到哪了
   const [aiInfo, setAiInfo] = useState<AiStatus | null>(null);
-  const [aiDl, setAiDl] = useState<{ got: number; total: number } | null>(null);
+  const [aiDl, setAiDl] = useState<AiDlTick | null>(null);
   const [aiErr, setAiErr] = useState("");
+  const [pausing, setPausing] = useState(false);
+  const [askAiRemove, setAskAiRemove] = useState(false);
+  const dlActive = useRef(false);
 
   const refreshAi = useCallback(async () => {
     try {
@@ -649,8 +795,8 @@ function McpPanel({ enabled, onEnabled, projectPath }: {
 
   useEffect(() => {
     let alive = true;
-    const un = listen<{ got: number; total: number }>("ai:download", (e) => {
-      if (alive) setAiDl({ got: e.payload.got, total: e.payload.total });
+    const un = listen<AiDlTick>("ai:download", (e) => {
+      if (alive && dlActive.current) setAiDl(e.payload);
     });
     return () => {
       alive = false;
@@ -662,13 +808,17 @@ function McpPanel({ enabled, onEnabled, projectPath }: {
     if (aiDl) return;
     setAiErr("");
     setAiDl({ got: 0, total: 0 });
+    dlActive.current = true;
     try {
       await api.aiDownloadModel();
       await refreshAi();
     } catch (e) {
-      setAiErr(errText(e));
+      const msg = errText(e);
+      setAiErr(msg.includes("已取消") ? t("已暂停，再点下载会从断点接着下。") : msg);
     } finally {
+      dlActive.current = false;
       setAiDl(null);
+      setPausing(false);
     }
   };
 
@@ -767,18 +917,31 @@ function McpPanel({ enabled, onEnabled, projectPath }: {
           <code>{t("选区气泡 › AI 改写")}</code>
         </div>
         {aiDl && (
+          <AiDlProgress
+            tick={aiDl}
+            pausing={pausing}
+            onPause={() => {
+              setPausing(true);
+              void api.aiCancel();
+            }}
+          />
+        )}
+        {!aiDl && (aiInfo?.gotMb ?? 0) > 0 && (
           <div className="set-ai-progress">
             <div className="set-ai-bar">
-              <i style={{ width: `${aiDl.total > 0 ? Math.min(100, (aiDl.got / aiDl.total) * 100) : 2}%` }} />
+              <i style={{ width: `${Math.min(99, Math.round(((aiInfo?.gotMb ?? 0) / 508) * 100))}%` }} />
             </div>
             <span>
-              {aiDl.total > 0
-                ? `${Math.floor((aiDl.got / aiDl.total) * 100)}% · ${(aiDl.got / 1048576).toFixed(0)} / ${(aiDl.total / 1048576).toFixed(0)} MB`
-                : t("连接模型源…")}
+              {`${Math.min(99, Math.round(((aiInfo?.gotMb ?? 0) / 508) * 100))}% · ${aiInfo?.gotMb ?? 0} / 508 MB · ${t("上次断在这，点下载接着下")}`}
             </span>
           </div>
         )}
         {aiErr && <p className="set-error">{aiErr}</p>}
+        {askAiRemove && (
+          <div className="ai-confirm">
+            <p>{t("删掉之后要重新下载 0.5 GB 才能再用，书和设置都不受影响。")}</p>
+          </div>
+        )}
         <div className="set-actions">
           {!aiInfo ? (
             <span className="set-note">{t("正在看这台电脑上装没装…")}</span>
@@ -788,11 +951,31 @@ function McpPanel({ enabled, onEnabled, projectPath }: {
             <>
               <span className="set-note">{t("已装在这台电脑上")} · {aiInfo.sizeMb} MB</span>
               <button className="btn btn-ghost" onClick={importAiModel}>{t("换成别的文件")}</button>
+              {askAiRemove ? (
+                <>
+                  <button
+                    className="btn btn-danger"
+                    onClick={async () => {
+                      setAskAiRemove(false);
+                      try {
+                        setAiInfo(await api.aiRemoveModel());
+                      } catch (e) {
+                        setAiErr(errText(e));
+                      }
+                    }}
+                  >
+                    {t("确认删除")}
+                  </button>
+                  <button className="btn btn-ghost" onClick={() => setAskAiRemove(false)}>{t("算了")}</button>
+                </>
+              ) : (
+                <button className="btn btn-danger" onClick={() => setAskAiRemove(true)}>{t("删除模型（腾出 507 MB）")}</button>
+              )}
             </>
           ) : (
             <>
               <button className="btn btn-primary" onClick={startAiDownload} disabled={!!aiDl}>
-                {aiDl ? t("正在下载…") : t("下载模型")}
+                {aiDl ? t("正在下载…") : (aiInfo?.gotMb ?? 0) > 0 ? t("接着下载") : t("下载模型")}
               </button>
               <button className="btn btn-ghost" onClick={importAiModel} disabled={!!aiDl}>
                 {t("我有文件")}
@@ -1275,6 +1458,20 @@ export function SettingsDialog(props: SettingsDialogProps) {
       : (props.initialSection ?? "appearance"),
   );
   const [aiOn, setAiOn] = useAiEnabled();
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // 设置是整屏浮层：锁住背后的页面滚动。不锁的话 Android WebView 会把
+  // 背后的滚动量算进触摸命中，按钮看着在这、点下去落空。
+  useEffect(() => {
+    const body = document.body;
+    const prev = body.style.overflow;
+    body.style.overflow = "hidden";
+    document.documentElement.scrollTop = 0;
+    body.scrollTop = 0;
+    return () => {
+      body.style.overflow = prev;
+    };
+  }, []);
   const [version, setVersion] = useState("2.8.1");
   useEffect(() => {
     getVersion().then((v) => setVersion(formatVersion(v))).catch(() => {});
@@ -1454,7 +1651,14 @@ export function SettingsDialog(props: SettingsDialogProps) {
               <button
                 key={s.key}
                 className={`set-nav-item${section === s.key ? " on" : ""}`}
-                onClick={() => setSection(s.key)}
+                onClick={() => {
+                  setSection(s.key);
+                  // 换栏目回到顶部：上一栏的滚动位置留着会让内容停在中途
+                  window.setTimeout(() => {
+                    const el = scrollRef.current;
+                    if (el) el.scrollTop = 0;
+                  }, 0);
+                }}
               >
                 <Icon name={s.icon} size={15} />
                 <span>{t(s.label)}</span>
@@ -1466,7 +1670,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
             </div>
           </nav>
 
-          <div className="settings-scroll">
+          <div className="settings-scroll" ref={scrollRef}>
             {section === "appearance" && (
               <div className="set-section">
                 <div className="set-title">

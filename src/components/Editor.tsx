@@ -1263,7 +1263,14 @@ export function Editor({
   const [aiOut, setAiOut] = useState("");
   const [aiPhase, setAiPhase] = useState<"idle" | "run" | "done">("idle");
   const [aiErr, setAiErr] = useState("");
-  const [aiDl, setAiDl] = useState<{ got: number; total: number } | null>(null);
+  const [aiDl, setAiDl] = useState<{
+    got: number;
+    total: number;
+    speed?: number;
+    shards?: number;
+    shardsDone?: number;
+    parallel?: number;
+  } | null>(null);
   const aiRangeRef = useRef<Range | null>(null);
   const aiBufRef = useRef("");
 
@@ -1405,6 +1412,21 @@ export function Editor({
   useEffect(() => {
     if (!selBar) setSelHandles(null);
   }, [selBar]);
+
+  // 换章：把上一章残留的选区、气泡、手柄和临时 user-select 全清掉。
+  // 不清的话气泡会钉在旧坐标上盖住新正文，长按就再也弹不出来了。
+  useEffect(() => {
+    setSelBar(null);
+    setSelHandles(null);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      /* 老 WebView 偶发抛错，忽略 */
+    }
+    const b = bodyRef.current;
+    if (b) (b.style as CSSStyleDeclaration & { webkitUserSelect?: string }).webkitUserSelect = "";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapter.id]);
 
   // 滚动、改窗口大小时，气泡和两端手柄跟着选区重新落位，不然一滚动就飘走
   const selBarOn = !!selBar;
@@ -1703,8 +1725,8 @@ export function Editor({
     const un = listen<{ text: string }>("ai:delta", (e) => {
       aiBufRef.current += e.payload?.text ?? "";
     });
-    const un2 = listen<{ got: number; total: number }>("ai:download", (e) => {
-      if (alive) setAiDl({ got: e.payload.got, total: e.payload.total });
+    const un2 = listen<{ got: number; total: number; speed?: number; shards?: number; shardsDone?: number; parallel?: number }>("ai:download", (e) => {
+      if (alive) setAiDl(e.payload);
     });
     return () => {
       alive = false;
@@ -1802,7 +1824,8 @@ export function Editor({
       setAiNeed(false);
       flashClip(t("模型装好了"));
     } catch (e) {
-      setAiErr(errText(e));
+      const msg = errText(e);
+      setAiErr(msg.includes("已取消") ? t("已暂停，再点一次从断点接着下。") : msg);
     } finally {
       setAiDl(null);
     }
@@ -1949,16 +1972,36 @@ export function Editor({
         return;
       }
       const box = bodyRef.current;
+      if (!box) return;
+      // 长按（>700ms）已经选出整词并弹出气泡了，松手别再挪光标。
       if (performance.now() - s.t > 700) return;
-      const range = wordRangeAt(s.x, s.y);
-      if (!box || !range) return;
-      box.focus();
-      const caret = document.createRange();
-      caret.setStart(range.startContainer, range.startOffset);
-      caret.collapse(true);
-      const sel = window.getSelection();
-      sel?.removeAllRanges();
-      sel?.addRange(caret);
+      // 轻点必须落在手指那一格字上：不再借用 wordRangeAt 的词范围，
+      // 否则会把光标折叠到词的第一个字；点中行间空隙时 even 会掉到段首。
+      box.focus({ preventScroll: true });
+      // touchstart 被 preventDefault 过，WebView 不会自己拉输入法；喊原生补一刀。
+      (window as unknown as { ChapterAndroid?: { showKeyboard?: () => void } }).ChapterAndroid?.showKeyboard?.();
+      const doc = document as Document & {
+        caretRangeFromPoint?: (x: number, y: number) => Range | null;
+        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+      };
+      let point = doc.caretRangeFromPoint?.(s.x, s.y) ?? null;
+      if (!point) {
+        const pos = doc.caretPositionFromPoint?.(s.x, s.y);
+        if (pos) {
+          point = document.createRange();
+          point.setStart(pos.offsetNode, pos.offset);
+        }
+      }
+      // 只认落在文字节点里的落点；点在空白、图片、段间距上时保持原光标不动，
+      // 绝不替用户把光标搬到段首。
+      if (point && point.startContainer.nodeType === Node.TEXT_NODE && box.contains(point.startContainer)) {
+        const caret = document.createRange();
+        caret.setStart(point.startContainer, point.startOffset);
+        caret.collapse(true);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(caret);
+      }
       setSelBar(null);
       window.setTimeout(openProofAtCaret, 0);
     };
@@ -2770,13 +2813,30 @@ export function Editor({
                   ) : aiInfo?.supported === false ? (
                     <span className="ai-need-tip">{t("这台设备暂时跑不了本机改写，请在电脑上装。")}</span>
                   ) : (
-                    <button className="ai-need-btn" onClick={aiDownload} disabled={!!aiDl}>
-                      {aiDl
-                        ? aiDl.total > 0
-                          ? `${Math.floor((aiDl.got / aiDl.total) * 100)}% · ${(aiDl.got / 1048576).toFixed(0)}/${(aiDl.total / 1048576).toFixed(0)}MB`
-                          : t("连接模型源…")
-                        : t("下载模型（约 0.5GB）")}
-                    </button>
+                    <div className="ai-need-dl">
+                      <button className="ai-need-btn" onClick={aiDownload} disabled={!!aiDl}>
+                        {aiDl
+                          ? aiDl.total > 0
+                            ? `${Math.floor((aiDl.got / aiDl.total) * 100)}%${aiDl.speed ? ` · ${(aiDl.speed / 1048576).toFixed(1)} MB/s` : ""}`
+                            : t("连接模型源…")
+                          : t("下载模型（约 0.5GB）")}
+                      </button>
+                      {aiDl && (
+                        <div className="ai-need-bar" aria-label={t("下载进度")}>
+                          <i
+                            style={{
+                              width: `${aiDl.total > 0 ? Math.min(100, (aiDl.got / aiDl.total) * 100) : 2}%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                      {aiDl?.total ? (
+                        <span className="ai-need-meta">
+                          {`${(aiDl.got / 1048576).toFixed(0)} / ${(aiDl.total / 1048576).toFixed(0)} MB`}
+                          {aiDl.shards ? ` · ${aiDl.shardsDone ?? 0}/${aiDl.shards} 片 · ${aiDl.parallel ?? 8} 路` : ""}
+                        </span>
+                      ) : null}
+                    </div>
                   )}
                 </div>
               )}

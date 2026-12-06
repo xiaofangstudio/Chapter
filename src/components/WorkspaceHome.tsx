@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { BookSummary, SeriesCharacter, SeriesMeta, UiLanguage } from "../types";
 import { dateKey, fmtWords, mdToHtml, relTime, uiLocale } from "../lib/text";
 import { t } from "../lib/i18n";
@@ -215,6 +215,53 @@ export function WorkspaceHome({
     !!initialStagePath && books.some((b) => b.path === initialStagePath),
   );
   const [stageOrigin, setStageOrigin] = useState<DOMRect | null>(null);
+  // 手机端长按书卡：按住 520ms 出一张操作面板（和电脑右键同一个菜单）
+  const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const pressFired = useRef(false);
+  const longPress = (book: BookSummary) => ({
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.pointerType === "mouse") return;
+      if (pressRef.current) window.clearTimeout(pressRef.current.timer);
+      const x = e.clientX;
+      const y = e.clientY;
+      const timer = window.setTimeout(() => {
+        pressRef.current = null;
+        pressFired.current = true;
+        window.setTimeout(() => {
+          pressFired.current = false;
+        }, 500);
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          /* 没有震动马达就算了 */
+        }
+        setBookMenu({ x, y, book });
+      }, 520);
+      pressRef.current = { timer, x, y };
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      const st = pressRef.current;
+      if (!st) return;
+      if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+    onPointerUp: () => {
+      const st = pressRef.current;
+      if (st) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+    onPointerCancel: () => {
+      const st = pressRef.current;
+      if (st) {
+        window.clearTimeout(st.timer);
+        pressRef.current = null;
+      }
+    },
+  });
 
   // 从 3D 书架点进一本书，右滑/返回时应当回到同一层 3D 书架，
   // 而不是掉回工作台首页。父层把“待返回的书”传进来，这里直接把舞台撑开。
@@ -365,7 +412,7 @@ export function WorkspaceHome({
       writePinnedBook(next);
     } },
     { label: t("在文件夹中显示"), icon: "folder", onClick: () => onRevealBook(book) },
-    { label: t("移到回收站"), icon: "trash", danger: true, onClick: () => onDeleteBook(book) },
+    { label: t("删除这本书"), icon: "trash", danger: true, onClick: () => onDeleteBook(book) },
   ];
 
   const isPinned = Boolean(current && current.path === pin);
@@ -742,6 +789,7 @@ which === "transfer" ? (
                   e.preventDefault();
                   setBookMenu({ x: e.clientX, y: e.clientY, book: current });
                 }}
+                {...(current ? longPress(current) : {})}
               >
                 {current ? (
                   <>
@@ -1055,11 +1103,15 @@ which === "transfer" ? (
                   <button
                     key={b.path}
                     className="wb-shelf-card"
-                    onClick={() => onOpen(b)}
+                    onClick={() => {
+                      if (pressFired.current) return;
+                      onOpen(b);
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setBookMenu({ x: e.clientX, y: e.clientY, book: b });
                     }}
+                    {...longPress(b)}
                   >
                     <div className="wb-shelf-cover">
                       <NovelCover
@@ -1762,6 +1814,11 @@ which === "transfer" ? (
             setStageOrigin(null);
             onOpen(book, true);
           }}
+          onDeleteBook={(book) => {
+            setStageOpen(false);
+            setStageOrigin(null);
+            onDeleteBook(book);
+          }}
         />
       )}
 
@@ -1780,3 +1837,4 @@ which === "transfer" ? (
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
+
