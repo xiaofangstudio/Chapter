@@ -54,3 +54,7 @@ ui.xml
 /Chapter_*.jpg
 /scripts/fix-*.cjs
 /scripts/apply-welcome.ps1
+screenshots/tmp-*
+screenshots/font-*
+screenshots/crop-font.png
+screenshots/word-font-test.docx

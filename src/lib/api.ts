@@ -133,8 +133,16 @@ export const api = {
     format: "pdf" | "word" | "html" | "md" | "txt",
     fileName: string,
   ) => invoke<string>("print_export_to_app", { doc, format, fileName }),
-  countText: (text: string) => invoke<number>("count_text", { text }),
-  readImportFile: (path: string) => invoke<ImportDoc>("read_import_file", { path }),
+  /* 排版工作台：版面随书走（book.layout.json），分页 HTML 落 PDF 由 Rust 直接跑 */
+  layoutRead: (path: string) => invoke<string | null>("layout_read", { path }),
+  layoutSave: (path: string, json: string) => invoke<void>("layout_save", { path, json }),
+  printPlayout: (html: string, dest: string) => invoke<string>("print_playout", { html, dest }),
+  printPlayoutMobile: (html: string, fileName: string, pageWidth: number, pageHeight: number) =>
+    invoke<MobilePdfJob>("print_playout_mobile", { html, fileName, pageWidth, pageHeight }),
+  writeTextFile: (path: string, text: string) => invoke<void>("write_text_file", { path, text }),
+  bookWriteText: (path: string, file: string, text: string) =>
+    invoke<string>("book_write_text", { path, file, text }),
+  countText: (text: string) => invoke<number>("count_text", { text }),  readImportFile: (path: string) => invoke<ImportDoc>("read_import_file", { path }),
   readImportBytes: (name: string, format: string, data: string) =>
     invoke<ImportDoc>("read_import_bytes", { name, format, data }),
   imageData: (path: string) => invoke<string>("image_data", { path }),

@@ -10,7 +10,7 @@
 
 use super::{
     chapters_dir, ensure_dir, ensure_project, load_library, now_ms, sanitize_name, BOOK_FILE,
-    LORE_FILE, OUTLINE_FILE, PROOFREAD_FILE,
+    LAYOUT_FILE, LORE_FILE, OUTLINE_FILE, PROOFREAD_FILE,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -353,6 +353,8 @@ fn kind_of(path: &str) -> &'static str {
         "lore"
     } else if path == PROOFREAD_FILE {
         "proofread"
+    } else if path == LAYOUT_FILE {
+        "layout"
     } else if path.starts_with("chapters/") {
         "chapter"
     } else if path.starts_with("notes/") {
@@ -418,7 +420,7 @@ fn collect_sync_paths(book: &Path) -> Result<Vec<String>, String> {
     if !book.is_dir() {
         return Ok(Vec::new());
     }
-    for name in [BOOK_FILE, OUTLINE_FILE, LORE_FILE, PROOFREAD_FILE] {
+    for name in [BOOK_FILE, OUTLINE_FILE, LORE_FILE, PROOFREAD_FILE, LAYOUT_FILE] {
         if book.join(name).is_file() {
             paths.insert(name.to_string());
         }
@@ -2384,3 +2386,4 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+

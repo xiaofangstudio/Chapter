@@ -181,6 +181,7 @@ export function Editor({
   openToolsSignal,
 }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
+  const tapRef = useRef({ t: 0, x: 0, y: 0 });
   const aiTextRef = useRef("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const syncTimer = useRef<number | undefined>(undefined);
@@ -1324,28 +1325,102 @@ export function Editor({
     // 手柄和气泡就压在字符上，命中的会是它们自己；取点前先让它们隐身，取完立刻恢复
     const overlays = Array.from(document.querySelectorAll<HTMLElement>(".sel-quick, .sel-handle"));
     overlays.forEach((o) => (o.style.visibility = "hidden"));
-    let r: Range | null = null;
-    let fallback: { offsetNode: Node; offset: number } | null = null;
+    const pointAt = (px: number, py: number): { node: Node; offset: number } | null => {
+      let r: Range | null = null;
+      let fallback: { offsetNode: Node; offset: number } | null = null;
+      try {
+        r = doc.caretRangeFromPoint?.(px, py) ?? null;
+        if (!r) fallback = doc.caretPositionFromPoint?.(px, py) ?? null;
+      } catch {
+        return null;
+      }
+      let node: Node | null = r ? r.startContainer : null;
+      let offset = r ? r.startOffset : 0;
+      if (!node && fallback) {
+        node = fallback.offsetNode;
+        offset = fallback.offset;
+      }
+      if (!node || !el.contains(node)) return null;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const len = (node.textContent ?? "").length;
+        return { node, offset: Math.min(Math.max(offset, 0), len) };
+      }
+      return { node, offset: 0 };
+    };
     try {
-      r = doc.caretRangeFromPoint?.(x, y) ?? null;
-      if (!r) fallback = doc.caretPositionFromPoint?.(x, y) ?? null;
+      const direct = pointAt(x, y);
+      if (direct && direct.node.nodeType === Node.TEXT_NODE) return direct;
+      // 点在行距、段距这类空隙里时，WebView 会把落点丢到段落开头。
+      // 在触点上下探几像素，取最近的一行真文字，光标才会留在手指那一格。
+      const probes = [0, -8, 8, -16, 16, -24, 24];
+      for (const dy of probes) {
+        const p = pointAt(x, y + dy);
+        if (p && p.node.nodeType === Node.TEXT_NODE) return p;
+      }
+      // WebView 在行距、段距、段末空白上会把落点丢到整段（常见是开头）。
+      // 这时不能信它给的 offset，按手指坐标在最近段落里逐字量矩形，算真正的字缝。
+      const screenPointAt = (): Element | null => {
+        const hit = document.elementFromPoint(x, y) as Element | null;
+        if (!hit) return null;
+        if (el.contains(hit)) return hit;
+        return null;
+      };
+      const host =
+        direct && direct.node.nodeType === Node.ELEMENT_NODE
+          ? (direct.node as Element)
+          : screenPointAt();
+      if (host) {
+        let block = (host.closest?.("p, h1, h2, h3, h4, li, blockquote") as Element | null) ?? null;
+        // 点在正文大容器上：在附近找一个段落，别去扫整章几十万字。
+        if (!block || block === el) {
+          const blocks = Array.from(el.querySelectorAll<HTMLElement>("p, h1, h2, h3, h4, li, blockquote"));
+          let bestD = Infinity;
+          for (const b of blocks) {
+            const r = b.getBoundingClientRect();
+            if (!r.width && !r.height) continue;
+            const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+            const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+            const d = dy * 4 + dx;
+            if (d < bestD) {
+              bestD = d;
+              block = b;
+            }
+          }
+        }
+        if (block) {
+          const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+          let best: { node: Node; offset: number; score: number } | null = null;
+          let n = walker.nextNode();
+          while (n) {
+            const t = n as Text;
+            const len = t.textContent?.length ?? 0;
+            for (let i = 0; i < len; i += 1) {
+              const ch = document.createRange();
+              ch.setStart(t, i);
+              ch.setEnd(t, i + 1);
+              const rects = ch.getClientRects();
+              for (let k = 0; k < rects.length; k += 1) {
+                const r = rects[k];
+                if (!r.width && !r.height) continue;
+                const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+                const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+                // 先贴到手指所在那一行，再在这一行里选最近的字缝
+                const score = dy * 5 + dx + Math.abs(y - (r.top + r.bottom) / 2) * 0.2;
+                if (!best || score < best.score) {
+                  const offset = x >= r.left + r.width / 2 ? i + 1 : i;
+                  best = { node: t, offset, score };
+                }
+              }
+            }
+            n = walker.nextNode();
+          }
+          if (best) return { node: best.node, offset: best.offset };
+        }
+      }
+      return null;
     } finally {
       overlays.forEach((o) => (o.style.visibility = ""));
     }
-    let node: Node | null = r ? r.startContainer : null;
-    let offset = r ? r.startOffset : 0;
-    if (!node && fallback) {
-      node = fallback.offsetNode;
-      offset = fallback.offset;
-    }
-    if (!node || !el.contains(node)) return null;
-    if (node.nodeType !== Node.TEXT_NODE) {
-      const host = (node as Element).closest?.("p, h2, h3, blockquote, li") ?? node;
-      if (host !== node) return { node: host, offset: 0 };
-      return null;
-    }
-    const len = (node.textContent ?? "").length;
-    return { node, offset: Math.min(Math.max(offset, 0), len) };
   };
 
   const startHandleDrag = (end: "start" | "end") => (e: React.SyntheticEvent) => {
@@ -1452,23 +1527,9 @@ export function Editor({
   }, [selBarOn]);
 
   const wordRangeAt = (x: number, y: number): Range | null => {
-    const el = bodyRef.current;
-    if (!el) return null;
-    const doc = document as Document & {
-      caretRangeFromPoint?: (x: number, y: number) => Range | null;
-      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-    };
-    let range = doc.caretRangeFromPoint?.(x, y) ?? null;
-    if (!range) {
-      const pos = doc.caretPositionFromPoint?.(x, y);
-      if (pos) {
-        range = document.createRange();
-        range.setStart(pos.offsetNode, pos.offset);
-      }
-    }
-    if (!range) return null;
-    const node = range.startContainer;
-    if (!el.contains(node)) return null;
+    const point = caretAt(x, y);
+    if (!point) return null;
+    const node = point.node;
     if (node.nodeType !== Node.TEXT_NODE) {
       // 点在空段落或图片上：整段选中
       const host = (node as Element).closest?.("p, h2, h3, blockquote, li") ?? node;
@@ -1477,9 +1538,10 @@ export function Editor({
       return r;
     }
     const text = node.textContent ?? "";
+    const offset = Math.min(Math.max(point.offset, 0), text.length);
     const wordy = (c: string) => /[\p{L}\p{N}_]/u.test(c);
-    let start = range.startOffset;
-    let end = range.startOffset;
+    let start = offset;
+    let end = offset;
     let guard = 0;
     while (start > 0 && wordy(text[start - 1]) && guard++ < 6) start--;
     guard = 0;
@@ -1880,6 +1942,7 @@ export function Editor({
     };
     let start: { x: number; y: number; t: number; top: number } | null = null;
     let moved = false;
+    let longPressed = false;
     let timer = 0;
     let lastY = 0;
     let lastT = 0;
@@ -1923,6 +1986,7 @@ export function Editor({
       const t = ev.touches[0];
       start = { x: t.clientX, y: t.clientY, t: performance.now(), top: scrollRef.current?.scrollTop ?? 0 };
       moved = false;
+      longPressed = false;
       speed = 0;
       lastY = t.clientY;
       lastT = performance.now();
@@ -1934,6 +1998,7 @@ export function Editor({
         if (!start || moved) return;
         const range = wordRangeAt(start.x, start.y);
         if (!range) return;
+        longPressed = true;
         const sel = window.getSelection();
         sel?.removeAllRanges();
         sel?.addRange(range);
@@ -1973,30 +2038,23 @@ export function Editor({
       }
       const box = bodyRef.current;
       if (!box) return;
-      // 长按（>700ms）已经选出整词并弹出气泡了，松手别再挪光标。
-      if (performance.now() - s.t > 700) return;
+      // 长按已经选出整词并弹出气泡了，松手别再挪光标、也别把选区收掉。
+      // 只看 longPressed，不看按住时长：420–700ms 的按压以前会被这里误判成轻点。
+      if (longPressed) {
+        longPressed = false;
+        return;
+      }
       // 轻点必须落在手指那一格字上：不再借用 wordRangeAt 的词范围，
       // 否则会把光标折叠到词的第一个字；点中行间空隙时 even 会掉到段首。
       box.focus({ preventScroll: true });
       // touchstart 被 preventDefault 过，WebView 不会自己拉输入法；喊原生补一刀。
       (window as unknown as { ChapterAndroid?: { showKeyboard?: () => void } }).ChapterAndroid?.showKeyboard?.();
-      const doc = document as Document & {
-        caretRangeFromPoint?: (x: number, y: number) => Range | null;
-        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
-      };
-      let point = doc.caretRangeFromPoint?.(s.x, s.y) ?? null;
-      if (!point) {
-        const pos = doc.caretPositionFromPoint?.(s.x, s.y);
-        if (pos) {
-          point = document.createRange();
-          point.setStart(pos.offsetNode, pos.offset);
-        }
-      }
+      const point = caretAt(s.x, s.y);
       // 只认落在文字节点里的落点；点在空白、图片、段间距上时保持原光标不动，
       // 绝不替用户把光标搬到段首。
-      if (point && point.startContainer.nodeType === Node.TEXT_NODE && box.contains(point.startContainer)) {
+      if (point) {
         const caret = document.createRange();
-        caret.setStart(point.startContainer, point.startOffset);
+        caret.setStart(point.node, point.offset);
         caret.collapse(true);
         const sel = window.getSelection();
         sel?.removeAllRanges();
@@ -2009,6 +2067,7 @@ export function Editor({
     const onCancel = () => {
       restoreSelect();
       start = null;
+      longPressed = false;
       stop();
     };
 
@@ -2443,6 +2502,7 @@ export function Editor({
               style={{ fontFamily: fontStack }}
               onInput={handleInput}
               onPointerDown={(e) => {
+                if (e.pointerType === "touch") tapRef.current = { t: Date.now(), x: e.clientX, y: e.clientY };
                 // 边听边换落点：把上一段预览落成正文，后面的字从新光标开始。
                 if (voicePreviewRef.current) dropVoicePreview(true);
                 if (voiceActiveRef.current && isPhone) {
@@ -2453,6 +2513,26 @@ export function Editor({
                     (document.activeElement as HTMLElement | null)?.blur();
                   }
                 }
+              }}
+              onPointerUp={(e) => {
+                /* 安卓 WebView 有时把落点点到段首：轻点后按真实坐标把光标钉回指头位置。 */
+                if (e.pointerType !== "touch" || !isPhone) return;
+                const down = tapRef.current;
+                if (Date.now() - down.t > 320) return;
+                const x = e.clientX || down.x;
+                const y = e.clientY || down.y;
+                window.setTimeout(() => {
+                  const sel = window.getSelection();
+                  const el = bodyRef.current;
+                  if (!sel || !el || sel.rangeCount === 0 || !sel.isCollapsed) return;
+                  const p = caretAt(x, y);
+                  if (!p) return;
+                  const r = document.createRange();
+                  r.setStart(p.node, p.offset);
+                  r.collapse(true);
+                  sel.removeAllRanges();
+                  sel.addRange(r);
+                }, 0);
               }}
               onClick={(e) => {
                 if (voiceActiveRef.current) return;

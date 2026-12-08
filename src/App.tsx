@@ -123,6 +123,9 @@ function isPhoneDevice() {
 const PrintStudio = lazy(() =>
   import("./components/PrintStudio").then((m) => ({ default: m.PrintStudio })),
 );
+const TypesetStudio = lazy(() =>
+  import("./components/TypesetStudio").then((m) => ({ default: m.TypesetStudio })),
+);
 
 // 首屏只加载书架/工作台；写作视图、介绍页、大纲、设置、导入在真正打开时才取。
 const BookIntroPage = lazy(() =>
@@ -577,6 +580,7 @@ export default function App() {
   const [printStudio, setPrintStudio] = useState<
     null | { target: "pdf" | "word"; preset?: "submit"; auto?: boolean; openCenter?: boolean }
   >(null);
+  const [typesetOpen, setTypesetOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<
     "appearance" | "writing" | "ai" | "git" | "about"
   >("appearance");
@@ -3965,6 +3969,20 @@ export default function App() {
             initialChapter={activeId ?? undefined}
             coverSrc={covers[project.path] ?? ""}
             onClose={() => setPrintStudio(null)}
+            onTypeset={() => {
+              setPrintStudio(null);
+              setTypesetOpen(true);
+            }}
+          />
+        </Suspense>
+      )}
+      {typesetOpen && project && (
+        <Suspense fallback={null}>
+          <TypesetStudio
+            project={project}
+            coverSrc={covers[project.path] ?? ""}
+            onClose={() => setTypesetOpen(false)}
+            onProjectPatch={(next) => setProject(next)}
           />
         </Suspense>
       )}

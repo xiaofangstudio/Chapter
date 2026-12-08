@@ -7,6 +7,7 @@ import "./styles/mobile.css";
 import "./styles/ui-flat.css";
 import "./styles/languages.css";
 import "./styles/ai-panel.css";
+import "./styles/typeset.css";
 import { LANGUAGES, type UiLanguage } from "./types";
 import { ensureUiPack, setUiLanguage } from "./lib/i18n";
 

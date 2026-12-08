@@ -26,6 +26,8 @@ const BOOK_FILE: &str = "book.json";
 const OUTLINE_FILE: &str = "outline.json";
 const LORE_FILE: &str = "lore.json";
 const PROOFREAD_FILE: &str = "proofread.json";
+/// 专业排版版面：页/块/行的唯一落盘处；正文仍在 chapters/*.md。
+const LAYOUT_FILE: &str = "book.layout.json";
 
 /// Android 没有 Documents 可写目录，启动时把 App 私有数据目录注入这里。
 static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -2242,7 +2244,7 @@ fn build_epub(project: &Path, dest: &Path, title: &str, author: &str) -> Result<
 
     let css = r#"@charset "utf-8";
 html, body { margin: 0; padding: 0; }
-body { font-family: "Songti SC", "Source Han Serif SC", "SimSun", serif; line-height: 1.92; color: #2b2117; background: #fffdf8; padding: 1.6em 1.4em; text-align: justify; }
+body { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif; line-height: 1.92; color: #2b2117; background: #fffdf8; padding: 1.6em 1.4em; text-align: justify; }
 h2 { font-size: 1.35em; margin: 1.2em 0 1em; padding-bottom: .5em; border-bottom: 1px solid #e8dcc8; letter-spacing: .04em; }
 h3, h4 { font-size: 1.08em; margin: 1.2em 0 .6em; }
 p { margin: 0 0 .72em; text-indent: 2em; }
@@ -2598,6 +2600,34 @@ struct PrintDoc {
     toc: bool,
     #[serde(default)]
     page_numbers: bool,
+    /// 实际成品尺寸（mm）。缺省时退回 paper 名称对应的尺寸。
+    #[serde(default)]
+    page_width_mm: f64,
+    #[serde(default)]
+    page_height_mm: f64,
+    /// 实际四边距（mm），0 表示没传。内/外用于镜像页边距。
+    #[serde(default)]
+    margin_top_mm: f64,
+    #[serde(default)]
+    margin_bottom_mm: f64,
+    #[serde(default)]
+    margin_inner_mm: f64,
+    #[serde(default)]
+    margin_outer_mm: f64,
+    #[serde(default)]
+    header_text: String,
+    #[serde(default)]
+    chapter_on_header: bool,
+    #[serde(default)]
+    header_enabled: bool,
+    #[serde(default)]
+    folio_style: String,
+    #[serde(default)]
+    page_number_start: f64,
+    #[serde(default)]
+    bleed_mm: f64,
+    #[serde(default)]
+    crop_marks: bool,
     title: String,
     author: String,
     /// 书封面（data URL）。整本导出时作为第一页，单章导出不带。
@@ -2988,12 +3018,18 @@ fn print_browser() -> Option<PathBuf> {
 }
 
 fn print_pdf(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
+    print_html_to_pdf(&print_pdf_html(doc), dest)
+}
+
+/// 直接拿一份已经排好页的 HTML 落 PDF。分页已经是引擎算好的，
+/// 浏览器只负责按 @page 尺寸 1:1 画，不再自己重排。
+fn print_html_to_pdf(html: &str, dest: &Path) -> Result<(), String> {
     let browser = print_browser().ok_or("没有找到 Microsoft Edge / Google Chrome / Chromium，无法生成 PDF。安装其中任意一个后再试。")?;
     let stamp = now_ms();
     let tmp = std::env::temp_dir().join(format!("chapter-print-{}", stamp));
     ensure_dir(&tmp)?;
     let html_path = tmp.join("print.html");
-    write_text(&html_path, &print_pdf_html(doc))?;
+    write_text(&html_path, html)?;
     let file_url = format!(
         "file:///{}",
         html_path
@@ -3092,9 +3128,15 @@ fn data_url_bytes(src: &str) -> Option<(Vec<u8>, String)> {
 }
 
 fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
-    let (pw, ph) = print_paper_mm(&doc.paper);
+    let (pw0, ph0) = print_paper_mm(&doc.paper);
+    let pw = if doc.page_width_mm > 0.0 { doc.page_width_mm } else { pw0 };
+    let ph = if doc.page_height_mm > 0.0 { doc.page_height_mm } else { ph0 };
     let margin = print_margin_mm(&doc.margin);
-    let content_twips = (pw - margin * 2.0) * 56.6929;
+    let m_top = if doc.margin_top_mm > 0.0 { doc.margin_top_mm } else { margin };
+    let m_bottom = if doc.margin_bottom_mm > 0.0 { doc.margin_bottom_mm } else { margin };
+    let m_inner = if doc.margin_inner_mm > 0.0 { doc.margin_inner_mm } else { margin };
+    let m_outer = if doc.margin_outer_mm > 0.0 { doc.margin_outer_mm } else { margin };
+    let content_twips = (pw - m_inner - m_outer) * 56.6929;
     let mut media: Vec<(String, Vec<u8>, String)> = Vec::new();
     let mut rels = String::new();
     let mut paras = String::new();
@@ -3111,22 +3153,38 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
             false,
         )
     };
-    let sect_pr = |footer: bool, start: Option<u32>| {
+    let sect_pr = |footer: bool, header: bool, start: Option<u32>, roman: bool| {
+        let mut refs = String::new();
+        if header {
+            refs.push_str("<w:headerReference w:type=\"default\" r:id=\"rIdHeader1\"/><w:headerReference w:type=\"even\" r:id=\"rIdHeader2\"/>");
+        }
+        if footer {
+            refs.push_str("<w:footerReference w:type=\"default\" r:id=\"rIdFooter1\"/><w:footerReference w:type=\"even\" r:id=\"rIdFooter2\"/>");
+        }
         format!(
-            "<w:sectPr>{}<w:type w:val=\"nextPage\"/><w:pgSz w:w=\"{}\" w:h=\"{}\"/><w:pgMar w:top=\"{m}\" w:right=\"{m}\" w:bottom=\"{m}\" w:left=\"{m}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>{pg}<w:cols w:space=\"720\"/><w:docGrid w:linePitch=\"312\"/></w:sectPr>",
-            if footer { "<w:footerReference w:type=\"default\" r:id=\"rIdFooter1\"/>" } else { "" },
-            (pw * 56.6929) as i64,
-            (ph * 56.6929) as i64,
-            m = (margin * 56.6929) as i64,
+            "<w:sectPr>{refs}<w:type w:val=\"nextPage\"/><w:pgSz w:w=\"{cw}\" w:h=\"{ch}\"/><w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>{pg}<w:cols w:space=\"720\"/><w:docGrid w:linePitch=\"312\"/></w:sectPr>",
+            refs = refs,
+            cw = (pw * 56.6929) as i64,
+            ch = (ph * 56.6929) as i64,
+            mt = (m_top * 56.6929) as i64,
+            mb = (m_bottom * 56.6929) as i64,
+            ml = (m_inner * 56.6929) as i64,
+            mr = (m_outer * 56.6929) as i64,
             pg = start
-                .map(|n| format!("<w:pgNumType w:fmt=\"decimal\" w:start=\"{}\"/>", n))
+                .map(|n| format!(
+                    "<w:pgNumType w:fmt=\"{}\" w:start=\"{}\"/>",
+                    if roman { "lowerRoman" } else { "decimal" },
+                    n
+                ))
                 .unwrap_or_default()
         )
     };
     let section_para = |sect: &str| format!("<w:p><w:pPr>{}</w:pPr></w:p>", sect);
 
-    let front_sect = sect_pr(false, None);
-    let body_sect = sect_pr(doc.page_numbers, Some(1));
+    let front_sect = sect_pr(false, false, None, false);
+    let roman = doc.folio_style == "roman";
+    let start_no = if doc.page_number_start > 0.0 { doc.page_number_start as u32 } else { 1 };
+    let body_sect = sect_pr(doc.page_numbers, doc.header_enabled, Some(start_no), roman);
 
     // 整本导出时封面排在第一页，和 PDF 预览保持一致。
     if let Some((bytes, ext)) = data_url_bytes(&doc.cover) {
@@ -3141,7 +3199,7 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
         media.push((name.clone(), bytes, ctype.to_string()));
         let mut cx = content_twips * 635.0;
         let mut cy = cx * 4.0 / 3.0;
-        let max_cy = (ph - margin * 2.0) * 56.6929 * 635.0;
+        let max_cy = (ph - m_top - m_bottom) * 56.6929 * 635.0;
         if cy > max_cy {
             cy = max_cy;
             cx = cy * 3.0 / 4.0;
@@ -3184,18 +3242,24 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
         paras.push_str(
             "<w:p><w:fldSimple w:instr=\" TOC \\o &quot;1-2&quot; \\h \\z \\u \"><w:r><w:rPr><w:sz w:val=\"21\"/></w:rPr><w:t>打开 Word 后选择“更新域”生成目录</w:t></w:r></w:fldSimple></w:p>",
         );
-        paras.push_str(&section_para(&front_sect));
+        paras.push_str(&page_break_para());
     }
 
+    let mut body_started = false;
     while i < doc.blocks.len() {
         let b = &doc.blocks[i];
         match b.kind.as_str() {
             "title" | "author" => {}
             "pagebreak" => paras.push_str(&page_break_para()),
             "heading" => {
+                /* 第一章之前（目录/卷扉页）不挂页眉页码，避免 STYLEREF 找不到章名。 */
+                if !body_started {
+                    paras.push_str(&section_para(&front_sect));
+                    body_started = true;
+                }
                 let run = docx_run(&b.text, doc.font_size * 1.45, true, false, &doc.font);
                 paras.push_str(&format!(
-                    "<w:p><w:pPr>{}<w:outlineLvl w:val=\"0\"/><w:jc w:val=\"center\"/><w:spacing w:after=\"360\" w:line=\"420\" w:lineRule=\"auto\"/></w:pPr>{}</w:p>",
+                    "<w:p><w:pPr><w:pStyle w:val=\"ChapterH1\"/>{}<w:outlineLvl w:val=\"0\"/><w:jc w:val=\"center\"/><w:spacing w:after=\"360\" w:line=\"420\" w:lineRule=\"auto\"/></w:pPr>{}</w:p>",
                     if b.page_break { "<w:pageBreakBefore/>" } else { "" },
                     run
                 ));
@@ -3260,7 +3324,9 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
     }
 
     let final_sect = if doc.blank_last {
-        sect_pr(false, None)
+        sect_pr(false, false, None, false)
+    } else if !body_started {
+        front_sect.clone()
     } else {
         body_sect.clone()
     };
@@ -3290,6 +3356,46 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
             if e == "jpg" { "jpeg" } else { e }
         ));
     }
+    let header_title = xml_escape(doc.header_text.trim());
+    let hdr_rpr = "<w:rPr><w:sz w:val=\"18\"/><w:color w:val=\"555555\"/></w:rPr>";
+    let header1_body = if doc.header_enabled && doc.chapter_on_header {
+        format!(
+            "<w:fldSimple w:instr=\" STYLEREF 1 \\* MERGEFORMAT \"><w:r>{}</w:r></w:fldSimple>",
+            hdr_rpr
+        )
+    } else {
+        format!("<w:r>{}<w:t xml:space=\"preserve\">{}</w:t></w:r>", hdr_rpr, header_title)
+    };
+    let header2_body = format!("<w:r>{}<w:t xml:space=\"preserve\">{}</w:t></w:r>", hdr_rpr, header_title);
+    let header_xml = |body: &str, align: &str| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             <w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"4\" w:color=\"BBBBBB\"/></w:pBdr>\
+             <w:jc w:val=\"{}\"/></w:pPr>{}</w:p></w:hdr>",
+            align, body
+        )
+    };
+    let header1_xml = header_xml(&header1_body, "right");
+    let header2_xml = header_xml(&header2_body, "left");
+    let footer_xml = |align: &str| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             <w:p><w:pPr><w:jc w:val=\"{}\"/></w:pPr><w:r><w:rPr><w:sz w:val=\"17\"/><w:color w:val=\"8A8278\"/></w:rPr>\
+             <w:fldSimple w:instr=\" PAGE \"><w:t>1</w:t></w:fldSimple></w:r></w:p></w:ftr>",
+            align
+        )
+    };
+    let footer1_xml = footer_xml("right");
+    let footer2_xml = footer_xml("left");
+    let styles_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+        <w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+        <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:eastAsia=\"微软雅黑\"/><w:sz w:val=\"21\"/></w:rPr></w:rPrDefault></w:docDefaults>\
+        <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>\
+        <w:style w:type=\"paragraph\" w:styleId=\"ChapterH1\"><w:name w:val=\"Heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:uiPriority w:val=\"9\"/><w:qFormat/>\
+        <w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val=\"0\"/><w:spacing w:before=\"480\" w:after=\"360\"/><w:jc w:val=\"center\"/></w:pPr>\
+        <w:rPr><w:b/><w:sz w:val=\"30\"/></w:rPr></w:style></w:styles>";
     let content_types = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
          <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
@@ -3297,7 +3403,11 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
          <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
          {}<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
          <Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>\
+         <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
+         <Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>\
+         <Override PartName=\"/word/header2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>\
          <Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>\
+         <Override PartName=\"/word/footer2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>\
          </Types>",
         defaults
     );
@@ -3307,15 +3417,13 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
          </Relationships>";
     let doc_rels = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}<Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/><Relationship Id=\"rIdFooter1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/></Relationships>",
+         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}<Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/><Relationship Id=\"rIdStyles\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/><Relationship Id=\"rIdHeader1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/><Relationship Id=\"rIdHeader2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header2.xml\"/><Relationship Id=\"rIdFooter1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/><Relationship Id=\"rIdFooter2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer2.xml\"/></Relationships>",
         rels
     );
 
     let settings_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-        <w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:updateFields w:val=\"true\"/></w:settings>";
-    let footer_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-        <w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
-        <w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:sz w:val=\"17\"/><w:color w:val=\"8A8278\"/></w:rPr><w:fldSimple w:instr=\" PAGE \"><w:t>1</w:t></w:fldSimple></w:r></w:p></w:ftr>";
+        <w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+        <w:updateFields w:val=\"true\"/><w:evenAndOddHeaders/><w:mirrorMargins/></w:settings>";
 
     let file = File::create(dest).map_err(|e| format!("创建 Word 失败：{}", e))?;
     let mut zip = ZipWriter::new(file);
@@ -3326,7 +3434,11 @@ fn print_docx(doc: &PrintDoc, dest: &Path) -> Result<(), String> {
         ("word/document.xml", document.as_bytes()),
         ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
         ("word/settings.xml", settings_xml.as_bytes()),
-        ("word/footer1.xml", footer_xml.as_bytes()),
+        ("word/styles.xml", styles_xml.as_bytes()),
+        ("word/header1.xml", header1_xml.as_bytes()),
+        ("word/header2.xml", header2_xml.as_bytes()),
+        ("word/footer1.xml", footer1_xml.as_bytes()),
+        ("word/footer2.xml", footer2_xml.as_bytes()),
     ] {
         zip.start_file(name, opt).map_err(|e| e.to_string())?;
         zip.write_all(data).map_err(|e| e.to_string())?;
@@ -3523,6 +3635,89 @@ fn print_export_to_app(doc: PrintDoc, format: String, file_name: String) -> Resu
         "html" | "md" | "txt" => print_write_text_export(&doc, &target, &format)?,
         _ => return Err("不支持的排版导出格式".into()),
     }
+    Ok(target.to_string_lossy().to_string())
+}
+
+/* ───────── 排版工作台（book.layout.json + 分页 HTML 落盘） ───────── */
+
+/// 读这本书的版面文件；老书没有就返回 None，前端现场生成一份临时版面。
+#[tauri::command]
+fn layout_read(path: String) -> Result<Option<String>, String> {
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() {
+        return Err("找不到这本书".into());
+    }
+    let file = dir.join(LAYOUT_FILE);
+    if !file.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(
+        fs::read_to_string(&file).map_err(|e| format!("读取版面失败：{e}"))?,
+    ))
+}
+
+/// 版面落盘。正文永远在 chapters/*.md，这里只存页/块/行与排版参数。
+#[tauri::command]
+fn layout_save(path: String, json: String) -> Result<(), String> {
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() {
+        return Err("找不到这本书".into());
+    }
+    write_text(&dir.join(LAYOUT_FILE), &json)
+}
+
+/// 已经排好页的 HTML 直接落 PDF：浏览器只按 @page 尺寸画，不再重排。
+#[tauri::command]
+fn print_playout(html: String, dest: String) -> Result<String, String> {
+    let target = PathBuf::from(&dest);
+    if let Some(parent) = target.parent() {
+        ensure_dir(parent)?;
+    }
+    print_html_to_pdf(&html, &target)?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+/// Android：把分页 HTML 与目标路径准备好，由 WebView 打印适配器按页写入。
+#[tauri::command]
+fn print_playout_mobile(
+    html: String,
+    file_name: String,
+    page_width: f64,
+    page_height: f64,
+) -> Result<MobilePdfJob, String> {
+    let dir = config_dir().join("Exports");
+    ensure_dir(&dir)?;
+    let stamp = now_ms();
+    let html_path = dir.join(format!("playout-{stamp}.html"));
+    write_text(&html_path, &html)?;
+    let dest_path = dir.join(safe_export_name(&file_name, "book.pdf"));
+    Ok(MobilePdfJob {
+        html_path: html_path.to_string_lossy().to_string(),
+        dest_path: dest_path.to_string_lossy().to_string(),
+        page_width,
+        page_height,
+    })
+}
+
+/// 任意文本直接写到指定路径（HTML / 校对稿 / 打印中间件）。
+#[tauri::command]
+fn write_text_file(path: String, text: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if let Some(parent) = target.parent() {
+        ensure_dir(parent)?;
+    }
+    write_text(&target, &text)
+}
+
+/// 往书目录里写一个文本文件，返回绝对路径（分页 HTML 随书留档）。
+#[tauri::command]
+fn book_write_text(path: String, file: String, text: String) -> Result<String, String> {
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() {
+        return Err("找不到这本书".into());
+    }
+    let target = dir.join(safe_export_name(&file, "book.html"));
+    write_text(&target, &text)?;
     Ok(target.to_string_lossy().to_string())
 }
 
@@ -5061,6 +5256,12 @@ pub fn run() {
             print_export,
             print_prepare_mobile_pdf,
             print_export_to_app,
+            layout_read,
+            layout_save,
+            print_playout,
+            print_playout_mobile,
+            write_text_file,
+            book_write_text,
             count_text,
             read_import_file,
         read_import_bytes,
@@ -5283,6 +5484,19 @@ mod tests {
             title_page: true,
             toc: true,
             page_numbers: true,
+            page_width_mm: 0.0,
+            page_height_mm: 0.0,
+            margin_top_mm: 0.0,
+            margin_bottom_mm: 0.0,
+            margin_inner_mm: 0.0,
+            margin_outer_mm: 0.0,
+            header_text: "测试书".into(),
+            chapter_on_header: true,
+            header_enabled: true,
+            folio_style: "arabic".into(),
+            page_number_start: 1.0,
+            bleed_mm: 0.0,
+            crop_marks: false,
             title: "整本测试书".into(),
             author: "小方".into(),
             cover: String::new(),
@@ -5297,6 +5511,11 @@ mod tests {
         for c in 1..=3 {
             assert!(xml.contains(&format!("第{}章", c)), "Word 丢了第{}章", c);
         }
+        for part in ["word/styles.xml", "word/header1.xml", "word/header2.xml", "word/footer1.xml", "word/footer2.xml"] {
+            assert!(archive.by_name(part).is_ok(), "Word 缺 {}（分节/奇偶页页眉没写进去）", part);
+        }
+        assert!(xml.contains("w:headerReference"), "正文节没有页眉引用");
+        assert!(xml.contains("w:footerReference"), "正文节没有页码引用");
         if print_browser().is_some() {
             let pdf = dir.join("book.pdf");
             print_pdf(&doc, &pdf).unwrap();
@@ -5326,6 +5545,19 @@ mod tests {
             title_page: true,
             toc: true,
             page_numbers: true,
+            page_width_mm: 0.0,
+            page_height_mm: 0.0,
+            margin_top_mm: 0.0,
+            margin_bottom_mm: 0.0,
+            margin_inner_mm: 0.0,
+            margin_outer_mm: 0.0,
+            header_text: "测试书".into(),
+            chapter_on_header: true,
+            header_enabled: true,
+            folio_style: "arabic".into(),
+            page_number_start: 1.0,
+            bleed_mm: 0.0,
+            crop_marks: false,
             title: "测试书".into(),
             author: "小方".into(),
             cover: String::new(),
@@ -5357,4 +5589,16 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
         }
     }
+
+    /// 真实书的分页结果 → docx，给 Word 打开验收用（不设环境变量时不跑重活）。
+    #[test]
+    fn print_real_book_docx_when_asked() {
+        let Ok(json_path) = std::env::var("CHAPTER_DOCX_JSON") else { return };
+        let doc: PrintDoc = serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
+        let dest = PathBuf::from(json_path).with_file_name("real.docx");
+        print_docx(&doc, &dest).unwrap();
+        assert!(fs::metadata(&dest).unwrap().len() > 20_000);
+        eprintln!("REAL_DOCX={}", dest.display());
+    }
 }
+

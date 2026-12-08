@@ -233,6 +233,7 @@ export function PrintStudio({
   autoExport,
   openCenter,
   onClose,
+  onTypeset,
 }: {
   project: Project;
   target: PrintTarget;
@@ -245,6 +246,8 @@ export function PrintStudio({
   /** 进来先把导出中心弹出来：从「导出」入口直接进排版台时用。 */
   openCenter?: boolean;
   onClose: () => void;
+  /** 去专业排版工作台（真分页 + 页级编辑 + 印刷导出）。 */
+  onTypeset?: () => void;
 }) {
   const [target, setTarget] = useState<PrintTarget>(initialTarget);
   const [opts, setOpts] = useState<PrintOptions>(() => {
@@ -832,6 +835,9 @@ export function PrintStudio({
               Word
             </button>
           </div>
+          <button className="btn btn-ghost btn-sm ps-quick" onClick={() => onTypeset?.()} disabled={busy}>
+            {t("专业排版")}
+          </button>
           <button className="btn btn-ghost btn-sm ps-quick" onClick={() => void exportNow()} disabled={busy}>
             {busy ? t("正在排版…") : t("快导")}
           </button>
@@ -1210,6 +1216,19 @@ export function PrintStudio({
                 <Icon name="close" size={16} />
               </button>
             </header>
+
+            <section className="ps-ex-sec">
+              <button
+                className="ps-typeset-entry"
+                onClick={() => {
+                  setExOpen(false);
+                  onTypeset?.();
+                }}
+              >
+                <b>专业排版工作台</b>
+                <em>真分页 · 页级增删 · 页内改字回写章节 · 印刷级 PDF / Word / HTML</em>
+              </button>
+            </section>
 
             <section className="ps-ex-sec">
               <h4>{t("选一种格式，点一下就开始")}</h4>
