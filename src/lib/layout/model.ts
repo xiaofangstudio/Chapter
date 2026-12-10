@@ -47,6 +47,11 @@ export interface TypeSpec {
   paraGapEm: number;
   align: "justify" | "left" | "center";
   flow: TextFlow;
+  /** 标题层级字号倍率；老版面没有这几个字段时按默认值算。 */
+  titleScale?: number;
+  headingScale?: number;
+  captionScale?: number;
+  kickerScale?: number;
 }
 
 export interface MarginSpec {
@@ -64,6 +69,8 @@ export interface HeaderFooterSpec {
   oddEven: boolean;
   folioStyle: "arabic" | "roman" | "chinese";
   folioStart: number;
+  /** 页码左右位置；auto = 奇右偶左。 */
+  folioAlign?: "auto" | "left" | "center" | "right";
   bookTitle: string;
   showRule: boolean;
   chapterOnHeader: boolean;
@@ -151,6 +158,8 @@ export interface LayoutDoc {
   cropMarks?: boolean;
   /** 字体口径迁移标记：1 = 已从旧版宋体切到无衬线。 */
   typefaceVersion?: number;
+  /** 边距口径迁移标记：1 = 已从旧版 30px 默认切到 45px。 */
+  marginVersion?: number;
   updatedAt: number;
 }
 
@@ -187,17 +196,21 @@ export const DEFAULT_TYPO: TypeSpec = {
   paraGapEm: 0.5,
   align: "justify",
   flow: "horizontal",
+  titleScale: 2.2,
+  headingScale: 1.5,
+  captionScale: 0.82,
+  kickerScale: 0.95,
 };
 
 export const DEFAULT_MARGIN: MarginSpec = {
-  /* 默认四边约 30 px（96dpi ≈ 7.94mm），别再默认 22mm 养仓鼠 */
-  topMm: 7.94,
-  bottomMm: 7.94,
-  innerMm: 7.94,
-  outerMm: 7.94,
+  /* 默认四边 45px（96dpi ≈ 11.91mm）：30px 在 80% 预览里只剩 24px，太贴纸边 */
+  topMm: 11.91,
+  bottomMm: 11.91,
+  innerMm: 11.91,
+  outerMm: 11.91,
   bindingMm: 0,
-  headerMm: 4,
-  footerMm: 4,
+  headerMm: 8,
+  footerMm: 8,
 };
 
 export const DEFAULT_HF: HeaderFooterSpec = {
@@ -205,6 +218,7 @@ export const DEFAULT_HF: HeaderFooterSpec = {
   oddEven: true,
   folioStyle: "arabic",
   folioStart: 1,
+  folioAlign: "auto",
   bookTitle: "",
   showRule: false,
   chapterOnHeader: false,

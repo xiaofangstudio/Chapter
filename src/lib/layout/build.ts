@@ -153,6 +153,7 @@ export function newLayoutDoc(project: Project, coverSrc?: string): LayoutDoc {
     bleedMm: 0,
     cropMarks: false,
     typefaceVersion: 1,
+    marginVersion: 1,
     updatedAt: Date.now(),
   };
 }
@@ -370,7 +371,7 @@ export function inspect(doc: LayoutDoc, project: Project): { level: "warn" | "in
     }
   }
   if (doc.typography.sizePt < 9) issues.push({ level: "warn", text: "字号小于 9pt，印刷会偏小" });
-  if (doc.margin.innerMm < 12) issues.push({ level: "warn", text: "内侧页边距小于 12mm，装订会吃字" });
+  if (doc.margin.innerMm < 10) issues.push({ level: "warn", text: "内侧页边距小于 10mm，装订会吃字" });
   return issues.slice(0, 6);
 }
 

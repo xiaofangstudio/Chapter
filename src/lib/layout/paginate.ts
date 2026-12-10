@@ -114,10 +114,10 @@ export function contentBox(doc: LayoutDoc): { wPx: number; hPx: number; wMm: num
 }
 
 function headingSpec(spec: TypeSpec, kind: BlockDoc["kind"]): { pt: number; leading: number } {
-  if (kind === "title") return { pt: spec.sizePt * 2.2, leading: 1.35 };
-  if (kind === "heading") return { pt: spec.sizePt * 1.5, leading: 1.45 };
-  if (kind === "kicker") return { pt: spec.sizePt * 0.95, leading: 1.7 };
-  if (kind === "caption") return { pt: spec.sizePt * 0.82, leading: 1.5 };
+  if (kind === "title") return { pt: spec.sizePt * (spec.titleScale ?? 2.2), leading: 1.35 };
+  if (kind === "heading") return { pt: spec.sizePt * (spec.headingScale ?? 1.5), leading: 1.45 };
+  if (kind === "kicker") return { pt: spec.sizePt * (spec.kickerScale ?? 0.95), leading: 1.7 };
+  if (kind === "caption") return { pt: spec.sizePt * (spec.captionScale ?? 0.82), leading: 1.5 };
   if (kind === "toc") return { pt: spec.sizePt, leading: 1.95 };
   return { pt: spec.sizePt, leading: spec.leading };
 }

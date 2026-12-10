@@ -58,3 +58,8 @@ screenshots/tmp-*
 screenshots/font-*
 screenshots/crop-font.png
 screenshots/word-font-test.docx
+# 本机验收临时文件
+screenshots/_*.idsig
+screenshots/aw*.txt
+screenshots/ui*.xml
+screenshots/submit-test.pdf

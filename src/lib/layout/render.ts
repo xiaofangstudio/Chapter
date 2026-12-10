@@ -22,7 +22,17 @@ export function folioLabel(page: LaidPage, doc: LayoutDoc): string {
   if (page.front) return page.roman ?? "";
   if (page.folio === null) return "";
   if (doc.headerFooter.folioStyle === "roman") return romanLike(page.folio);
+  if (doc.headerFooter.folioStyle === "chinese") return chineseNumber(page.folio);
   return String(page.folio);
+}
+
+function chineseNumber(n: number): string {
+  if (n <= 0) return "";
+  const digits = "零一二三四五六七八九";
+  if (n < 10) return digits[n];
+  if (n < 20) return `十${n % 10 ? digits[n % 10] : ""}`;
+  if (n < 100) return `${digits[Math.floor(n / 10)]}十${n % 10 ? digits[n % 10] : ""}`;
+  return String(n);
 }
 
 function romanLike(n: number): string {
@@ -78,10 +88,17 @@ export function pagedHtml(doc: LayoutDoc, result: LayoutResult, titles: Record<s
     const contentW = w - m.left - m.right;
     const contentH = h - doc.margin.topMm - doc.margin.bottomMm;
     const top = doc.margin.topMm;
-    const headerY = Math.max(4, doc.margin.topMm / 2 - 3);
-    const footerY = h - doc.margin.bottomMm + 6;
+    const headerY = doc.margin.headerMm ?? 6;
+    const footerY = h - (doc.margin.footerMm ?? 6);
     const label = page.role === "volume" ? "" : folioLabel(page, doc);
     const odd = (page.folio ?? 1) % 2 === 1;
+    const headerAlign = doc.headerFooter.oddEven ? (odd ? "right" : "left") : "left";
+    const folioAlign =
+      doc.headerFooter.folioAlign === "left" || doc.headerFooter.folioAlign === "center" || doc.headerFooter.folioAlign === "right"
+        ? doc.headerFooter.folioAlign
+        : odd
+          ? "right"
+          : "left";
     const headerText = page.role === "volume"
       ? ""
       : doc.headerFooter.enabled
@@ -121,9 +138,9 @@ export function pagedHtml(doc: LayoutDoc, result: LayoutResult, titles: Record<s
     /* 扉页（分卷页）文字压在页面偏上的视觉中心，而不是顶格。 */
     const bodyTop = page.role === "volume" ? top + contentH * 0.3 : top;
     return `<section class="pg${page.front ? " front" : ""}" style="width:${w}mm;height:${h}mm;${bleed > 0 ? `position:absolute;left:${bleed}mm;top:${bleed}mm;` : ""}">
-  <div class="hdr" style="top:${headerY}mm;left:${m.left}mm;width:${contentW}mm;text-align:${odd ? "right" : "left"};">${esc(headerText)}</div>
+  <div class="hdr" style="top:${headerY}mm;left:${m.left}mm;width:${contentW}mm;text-align:${headerAlign};${doc.headerFooter.showRule ? "" : "border-bottom:0;padding-bottom:0;"}">${esc(headerText)}</div>
   <div class="body" style="top:${bodyTop}mm;left:${m.left}mm;width:${contentW}mm;height:${contentH}mm;${vertical ? "writing-mode:vertical-lr;" : ""}${rtl ? "direction:rtl;" : ""}">${frags}</div>
-  ${label ? `<div class="ftr" style="top:${footerY}mm;left:${m.left}mm;width:${contentW}mm;text-align:${odd ? "right" : "left"};">${esc(label)}</div>` : ""}
+  ${label ? `<div class="ftr" style="top:${footerY}mm;left:${m.left}mm;width:${contentW}mm;text-align:${folioAlign};">${esc(label)}</div>` : ""}
 </section>`;
   };
 

@@ -4,7 +4,8 @@
  * 预览里的每一行都是引擎算出来的，导出 PDF 用的是同一份页。
  * 页内改字会写回 chapters/*.md，并同步更新内存里的 project。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { shareFile } from "@choochmeque/tauri-plugin-sharekit-api";
@@ -13,6 +14,7 @@ import type { MobilePdfJob } from "../lib/api";
 import type { Project } from "../types";
 import {
   PAPERS,
+  MM_PER_PX,
   PaperKey,
   TypeSpec,
   fontCss,
@@ -95,6 +97,175 @@ function safeName(s: string): string {
   return (s || "未命名").replace(/[\\/:*?"<>|]/g, "_").slice(0, 48);
 }
 
+/* ───────── 导出编辑器 ───────── */
+
+type ExportFormat = "docx" | "pdf" | "txt" | "html";
+type ExportScope = "book" | "chapter";
+
+interface ExportSettings {
+  scope: ExportScope;
+  word: {
+    cover: boolean;
+    toc: boolean;
+    pageNumbers: boolean;
+    header: boolean;
+    headerChapter: boolean;
+  };
+  pdf: {
+    cover: boolean;
+    bleedMm: number;
+    cropMarks: boolean;
+    header: boolean;
+  };
+  txt: {
+    title: boolean;
+    author: boolean;
+    chapterNo: boolean;
+    separator: string;
+    blankLine: boolean;
+    indent: boolean;
+    width: number;
+    eol: "lf" | "crlf";
+    bom: boolean;
+  };
+  html: {
+    mode: "flow" | "paged";
+    theme: "paper" | "light" | "dark";
+    maxWidth: number;
+    toc: boolean;
+    cover: boolean;
+    accent: string;
+  };
+}
+
+const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
+  scope: "book",
+  word: { cover: true, toc: true, pageNumbers: true, header: true, headerChapter: true },
+  pdf: { cover: true, bleedMm: 0, cropMarks: false, header: true },
+  txt: {
+    title: true,
+    author: true,
+    chapterNo: false,
+    separator: "",
+    blankLine: true,
+    indent: false,
+    width: 0,
+    eol: "lf",
+    bom: false,
+  },
+  html: { mode: "flow", theme: "paper", maxWidth: 760, toc: true, cover: true, accent: "#1b1a17" },
+};
+
+const FORMAT_TITLE: Record<ExportFormat, string> = {
+  docx: "Word",
+  pdf: "PDF",
+  txt: "TXT",
+  html: "HTML",
+};
+
+const FORMAT_HINT: Record<ExportFormat, string> = {
+  docx: "docx · 可继续在 Word 里编辑，投稿和批注都认",
+  pdf: "按页排好 · 印刷厂和阅读器看到的是同一版",
+  txt: "纯文本 · 每一段都能直接改，不丢一个字",
+  html: "单个网页 · 手机和电脑打开都不跑版",
+};
+
+function escHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function wrapByChars(text: string, width: number): string {
+  if (width <= 4) return text;
+  const chars = Array.from(text);
+  const lines: string[] = [];
+  for (let i = 0; i < chars.length; i += width) lines.push(chars.slice(i, i + width).join(""));
+  return lines.join("\n");
+}
+
+function txtBody(doc: LayoutDoc, settings: ExportSettings, titles: Record<string, string>, chapterId?: string): string {
+  const s = settings.txt;
+  const chapters = doc.chapters.filter((c) => !chapterId || c.chapterId === chapterId);
+  const out: string[] = [];
+  const sep = s.separator === "line" ? "────────" : s.separator;
+  if (s.title && !chapterId) out.push(doc.cover.title.trim());
+  if (s.author && !chapterId && doc.cover.author.trim()) out.push(`作者：${doc.cover.author.trim()}`);
+  chapters.forEach((chapter, ci) => {
+    const titleBlock = chapter.blocks.find((b) => b.kind === "title");
+    const title = (titleBlock?.text || titles[chapter.chapterId] || "").trim();
+    const paras = chapter.blocks.filter((b) => b.kind === "p" || b.kind === "quote").map((b) => b.text.trim()).filter(Boolean);
+    const absolute = doc.chapters.findIndex((c) => c.chapterId === chapter.chapterId);
+    const head = title ? (s.chapterNo ? `第 ${absolute + 1} 章  ${title}` : title) : "";
+    const bodyParas = paras.map((p) => (s.indent ? `　　${p}` : p)).map((p) => (s.width > 0 ? wrapByChars(p, s.width) : p));
+    const chunk = [head, ...bodyParas].filter(Boolean).join(s.blankLine ? "\n\n" : "\n");
+    if (chunk) out.push(chunk);
+    if (sep && ci !== chapters.length - 1) out.push(sep);
+  });
+  let text = out.join("\n\n");
+  if (s.eol === "crlf") text = text.replace(/\n/g, "\r\n");
+  if (s.bom) text = `\uFEFF${text}`;
+  return text;
+}
+
+function flowHtml(doc: LayoutDoc, settings: ExportSettings, titles: Record<string, string>, chapterId?: string): string {
+  const s = settings.html;
+  const chapters = doc.chapters.filter((c) => !chapterId || c.chapterId === chapterId);
+  const toc = s.toc && !chapterId
+    ? `<nav class="toc"><b>目录</b><ol>${chapters
+        .map((c) => {
+          const t = c.blocks.find((b) => b.kind === "title")?.text || titles[c.chapterId] || "未命名";
+          return `<li><a href="#c-${escHtml(c.chapterId)}">${escHtml(t)}</a></li>`;
+        })
+        .join("")}</ol></nav>`
+    : "";
+  const cover =
+    s.cover && !chapterId
+      ? `<header class="cover"><h1>${escHtml(doc.cover.title)}</h1>${
+          doc.cover.subtitle ? `<p class="sub">${escHtml(doc.cover.subtitle)}</p>` : ""
+        }<p class="author">${escHtml(doc.cover.author)}</p></header>`
+      : "";
+  const body = chapters
+    .map((c) => {
+      const title = c.blocks.find((b) => b.kind === "title")?.text || titles[c.chapterId] || "";
+      const paras = c.blocks.filter((b) => b.kind === "p" || b.kind === "quote").map((b) => b.text.trim()).filter(Boolean);
+      return `<section class="chapter" id="c-${escHtml(c.chapterId)}">${
+        title ? `<h2>${escHtml(title)}</h2>` : ""
+      }${paras.map((p) => `<p>${escHtml(p)}</p>`).join("")}</section>`;
+    })
+    .join("");
+  const themes: Record<typeof s.theme, { bg: string; fg: string; soft: string; line: string }> = {
+    paper: { bg: "#f7f3ea", fg: "#24221d", soft: "#6b6558", line: "#ded5c4" },
+    light: { bg: "#ffffff", fg: "#1d1d1f", soft: "#666", line: "#e5e5e7" },
+    dark: { bg: "#121315", fg: "#e8e6e1", soft: "#9b978f", line: "#2b2d31" },
+  };
+  const t = themes[s.theme];
+  return `<!doctype html><html lang="zh"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>${escHtml(doc.cover.title)}</title>
+<style>
+:root{color-scheme:${s.theme === "dark" ? "dark" : "light"};}
+*{box-sizing:border-box}
+body{margin:0;background:${t.bg};color:${t.fg};font-family:${fontCss(doc.typography)};line-height:${doc.typography.leading};}
+.article{max-width:${s.maxWidth}px;margin:0 auto;padding:56px 28px 88px;}
+.cover{text-align:center;padding:72px 0 96px;border-bottom:1px solid ${t.line};margin-bottom:56px;}
+.cover h1{font-size:2.4em;letter-spacing:.12em;margin:0 0 20px;}
+.cover .sub{color:${t.soft};letter-spacing:.14em;}
+.cover .author{color:${t.soft};letter-spacing:.2em;margin-top:24px;}
+nav.toc{border:1px solid ${t.line};background:${s.theme === "paper" ? "#fffaf0" : "transparent"};padding:18px 22px;margin:0 0 48px;border-radius:8px;}
+nav.toc b{font-size:.85em;letter-spacing:.12em;color:${t.soft}}
+nav.toc ol{margin:10px 0 0;padding-left:20px;line-height:1.9}
+a{color:${s.accent};text-decoration:none}
+.chapter{margin:0 0 52px;}
+.chapter h2{font-size:1.55em;line-height:1.4;margin:0 0 26px;padding-bottom:10px;border-bottom:1px solid ${t.line};}
+.chapter p{font-size:1em;text-indent:${doc.typography.firstIndentEm}em;margin:0 0 .9em;}
+@media(max-width:640px){.article{padding:32px 18px 64px}.cover{padding:44px 0 60px}.cover h1{font-size:1.9em}}
+</style></head><body><main class="article">${cover}${toc}${body}</main></body></html>`;
+}
+
+function scopedResult(result: LayoutResult, scope: ExportScope, chapterId?: string): LayoutResult {
+  if (scope !== "chapter" || !chapterId) return result;
+  const pages = result.pages.filter((p) => p.chapterId === chapterId);
+  return { ...result, pages, bodyPages: pages.filter((p) => !p.front && p.role !== "cover").length };
+}
+
 /* ───────── 单页画布 ───────── */
 
 function PageCanvas({
@@ -135,7 +306,12 @@ function PageCanvas({
       <div
         style={{
           position: "absolute",
-          inset: 0,
+          top: 0,
+          left: 0,
+          /* 纸面外框已经是缩放后的尺寸；里面必须按未缩放的整页尺寸排版，
+             否则 132mm 的正文盒会被外框提前裁掉，右边和底下各空 20%。 */
+          width: `${w * (96 / 25.4)}px`,
+          height: `${h * (96 / 25.4)}px`,
           transform: `scale(${scale})`,
           transformOrigin: "top left",
           background: "#fff",
@@ -202,14 +378,14 @@ function PageCanvas({
               <div
                 style={{
                   position: "absolute",
-                  top: `${Math.max(1.5, (m.topMm - 3) / 2)}mm`,
+                  top: `${m.headerMm ?? 6}mm`,
                   left: `${left}mm`,
                   width: `${w - left - right}mm`,
                   fontSize: `${Math.max(8, spec.sizePt - 2)}pt`,
                   color: "#666",
-                  textAlign: odd ? "right" : "left",
-                  borderBottom: "0.2mm solid #ddd",
-                  paddingBottom: "0.8mm",
+                  textAlign: doc.headerFooter.oddEven ? (odd ? "right" : "left") : "left",
+                  borderBottom: doc.headerFooter.showRule ? "0.2mm solid #ddd" : undefined,
+                  paddingBottom: doc.headerFooter.showRule ? "0.8mm" : undefined,
                 }}
               >
                 {doc.headerFooter.chapterOnHeader
@@ -276,8 +452,8 @@ function PageCanvas({
                         textIndent: ln.indentEm ? `${(ln.indentEm * bodyPx)}px` : undefined,
                         textAlign:
                           ln.align === "center" ? "center" : ln.align === "right" ? "right" : "left",
-                        /* 不要在行内再加字距：分页已按行宽算好，letter-spacing 会把末字推出正文盒，右侧就被裁 */
-                        letterSpacing: undefined,
+                        /* 分页已经按字距算过行宽，这里只按同一数值渲染，不再额外加两端对齐字距 */
+                        letterSpacing: spec.trackingEm ? `${spec.trackingEm}em` : undefined,
                         whiteSpace: "pre",
                         cursor: editable ? "text" : "default",
                         userSelect: editable ? "none" : "text",
@@ -295,12 +471,21 @@ function PageCanvas({
               <div
                 style={{
                   position: "absolute",
-                  top: `${h - m.bottomMm + 5}mm`,
+                  top: `${h - (m.footerMm ?? 6)}mm`,
                   left: `${left}mm`,
                   width: `${w - left - right}mm`,
                   fontSize: `${Math.max(8, spec.sizePt - 2)}pt`,
                   color: "#666",
-                  textAlign: odd ? "right" : "left",
+                  textAlign:
+                    doc.headerFooter.folioAlign === "left"
+                      ? "left"
+                      : doc.headerFooter.folioAlign === "center"
+                        ? "center"
+                        : doc.headerFooter.folioAlign === "right"
+                          ? "right"
+                          : odd
+                            ? "right"
+                            : "left",
                 }}
               >
                 {folioLabel(page, doc)}
@@ -313,7 +498,1109 @@ function PageCanvas({
   );
 }
 
-/* ───────── 主组件 ───────── */
+/* ───────── 纸面即编辑器 ───────── */
+
+function caretFromPoint(el: HTMLElement, x: number, y: number) {
+  const d = document as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+  };
+  let range = d.caretRangeFromPoint?.(x, y) ?? null;
+  if (!range && d.caretPositionFromPoint) {
+    const pos = d.caretPositionFromPoint(x, y);
+    if (pos) {
+      range = document.createRange();
+      range.setStart(pos.offsetNode, pos.offset);
+      range.collapse(true);
+    }
+  }
+  if (!range || !el.contains(range.startContainer)) return false;
+  const sel = window.getSelection();
+  if (!sel) return false;
+  sel.removeAllRanges();
+  sel.addRange(range);
+  return true;
+}
+
+function caretOffsetIn(el: HTMLElement): number {
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount) return 0;
+  const range = sel.getRangeAt(0);
+  if (!el.contains(range.startContainer)) return 0;
+  const pre = range.cloneRange();
+  pre.selectNodeContents(el);
+  pre.setEnd(range.startContainer, range.startOffset);
+  return pre.toString().length;
+}
+
+function PageThumb({ doc, page, width = 96 }: { doc: LayoutDoc; page: LaidPage; width?: number }) {
+  const paper = doc.paper === "custom" ? doc.paperCustom : PAPERS[doc.paper];
+  const m = doc.margin;
+  const odd = (page.folio ?? 1) % 2 === 1;
+  const left = page.front || odd ? m.innerMm + m.bindingMm : m.outerMm;
+  const right = page.front || odd ? m.outerMm : m.innerMm + m.bindingMm;
+  const x = (left / paper.widthMm) * 100;
+  const r = (right / paper.widthMm) * 100;
+  const y = (m.topMm / paper.heightMm) * 100;
+  const b = (m.bottomMm / paper.heightMm) * 100;
+  return (
+    <div
+      className="ts-doc-thumb"
+      style={{ width, aspectRatio: `${paper.widthMm} / ${paper.heightMm}` }}
+    >
+      {page.role === "cover" ? (
+        <div className="ts-doc-thumb-cover">
+          <i />
+          <b>{doc.cover.title.slice(0, 6)}</b>
+          <em>{doc.cover.author.slice(0, 8)}</em>
+        </div>
+      ) : page.role === "blank" ? (
+        <div className="ts-doc-thumb-blank">空白</div>
+      ) : page.role === "plate" ? (
+        <div className="ts-doc-thumb-plate">
+          {page.fragments[0]?.image?.src ? <img src={page.fragments[0].image.src} alt="" /> : null}
+        </div>
+      ) : (
+        <div className="ts-doc-thumb-body" style={{ left: `${x}%`, right: `${r}%`, top: `${y}%`, bottom: `${b}%` }}>
+          {page.fragments.slice(0, 15).map((f, fi) => {
+            if (f.kind === "image") return <span key={`${f.blockId}-${fi}`} className="bar image" />;
+            const text = f.lines.map((l) => l.text).join("");
+            return (
+              <span
+                key={`${f.blockId}-${fi}`}
+                className={`bar${f.kind === "title" ? " title" : ""}`}
+                style={{ width: `${Math.max(22, Math.min(100, 28 + text.length * 1.35))}%` }}
+              />
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EditableFragment({
+  doc,
+  chapter,
+  chapterId,
+  fragment,
+  activeKey,
+  onActive,
+  onCommitBlock,
+  onCommitTitle,
+  onSplitParagraph,
+}: {
+  doc: LayoutDoc;
+  chapter: LayoutDoc["chapters"][number] | undefined;
+  chapterId: string;
+  fragment: LaidPage["fragments"][number];
+  activeKey: string | null;
+  onActive: (key: string | null) => void;
+  onCommitBlock: (chapterId: string, blockId: string, paraIndex: number, text: string) => void;
+  onCommitTitle: (chapterId: string, title: string) => void;
+  onSplitParagraph?: (chapterId: string, blockId: string, paraIndex: number, before: string, after: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const tapRef = useRef<{ x: number; y: number; t: number } | null>(null);
+  const block = chapter?.blocks.find((b) => b.id === fragment.blockId);
+  const lines = fragment.lines;
+  const first = lines[0];
+  const last = lines[lines.length - 1];
+  const key = `${fragment.blockId}:${first?.start ?? 0}`;
+  const active = activeKey === key;
+  const from = first?.start ?? 0;
+  const to = last?.end ?? 0;
+  const text = (block?.text ?? "").slice(from, to);
+  const lineHeight = first ? (first.sizePt * first.leading * 96) / 72 : 16;
+  const editable = !!block && (block.kind === "title" || !!block.source);
+
+  useEffect(() => {
+    if (!ref.current) return;
+    if (ref.current.contains(document.activeElement)) return;
+    if (ref.current.textContent !== text) ref.current.textContent = text;
+  }, [text, key]);
+
+  if (!first || !last) return null;
+
+  const commit = () => {
+    const el = ref.current;
+    if (!el || !block || !editable) return;
+    const raw = (el.innerText || el.textContent || "").replace(/\u00a0/g, " ").replace(/\r/g, "");
+    const clean = raw.replace(/\n+/g, " ");
+    if (block.kind === "title") {
+      if (clean.trim() && clean.trim() !== block.text) onCommitTitle(chapterId, clean.trim());
+      return;
+    }
+    if (!block.source) return;
+    const full = `${block.text.slice(0, from)}${clean}${block.text.slice(to)}`;
+    if (full !== block.text) onCommitBlock(chapterId, block.id, block.source.paraIndex, full);
+  };
+
+  return (
+    <div
+      ref={ref}
+      className={`ts-doc-frag-text${active ? " active" : ""}${block?.kind === "title" ? " title" : ""}`}
+      contentEditable={editable}
+      suppressContentEditableWarning
+      role="textbox"
+      aria-multiline="false"
+      tabIndex={editable ? 0 : -1}
+      spellCheck={false}
+      style={{
+        fontSize: `${first.sizePt}pt`,
+        lineHeight: `${lineHeight}px`,
+        minHeight: `${lineHeight * lines.length}px`,
+        textIndent: first.indentEm ? `${first.indentEm * ((first.sizePt * 96) / 72)}px` : undefined,
+        textAlign: first.align === "center" ? "center" : first.align === "right" ? "right" : "left",
+        letterSpacing: doc.typography.trackingEm ? `${doc.typography.trackingEm}em` : undefined,
+        marginBottom: fragment.gapPx ? `${fragment.gapPx}px` : undefined,
+      }}
+      onFocus={() => onActive(key)}
+      onBlur={commit}
+      onPointerDown={(e) => {
+        if (e.pointerType === "mouse") return;
+        tapRef.current = { x: e.clientX, y: e.clientY, t: Date.now() };
+      }}
+      onPointerCancel={() => {
+        tapRef.current = null;
+      }}
+      onPointerUp={(e) => {
+        if (e.pointerType === "mouse" || !editable) return;
+        const start = tapRef.current;
+        tapRef.current = null;
+        if (!start) return;
+        const moved = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+        const held = Date.now() - start.t;
+        if (moved > 9 || held > 420) return;
+        const el = e.currentTarget as HTMLDivElement;
+        const x = e.clientX;
+        const y = e.clientY;
+        window.setTimeout(() => {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount && !sel.isCollapsed) return;
+          el.focus({ preventScroll: true });
+          caretFromPoint(el, x, y);
+        }, 0);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" || e.shiftKey) return;
+        e.preventDefault();
+        if (!editable || !onSplitParagraph || !block?.source) return;
+        if (!fragment.startsHere || from !== 0 || to < block.text.length) return;
+        const offset = caretOffsetIn(e.currentTarget as HTMLDivElement);
+        const before = block.text.slice(0, offset);
+        const after = block.text.slice(offset);
+        onSplitParagraph(chapterId, block.id, block.source.paraIndex, before, after);
+      }}
+      onPaste={(e) => {
+        e.preventDefault();
+        const plain = e.clipboardData.getData("text/plain").replace(/\r?\n/g, " ");
+        document.execCommand("insertText", false, plain);
+      }}
+    >
+      {text}
+    </div>
+  );
+}
+
+function EditablePaper({
+  doc,
+  page,
+  scale,
+  chapterTitle,
+  activeKey,
+  onActive,
+  onCommitBlock,
+  onCommitTitle,
+  onSplitParagraph,
+}: {
+  doc: LayoutDoc;
+  page: LaidPage;
+  scale: number;
+  chapterTitle?: string;
+  activeKey: string | null;
+  onActive: (key: string | null) => void;
+  onCommitBlock: (chapterId: string, blockId: string, paraIndex: number, text: string) => void;
+  onCommitTitle: (chapterId: string, title: string) => void;
+  onSplitParagraph?: (chapterId: string, blockId: string, paraIndex: number, before: string, after: string) => void;
+}) {
+  const paper = doc.paper === "custom" ? doc.paperCustom : PAPERS[doc.paper];
+  const m = doc.margin;
+  const spec = doc.typography;
+  const odd = (page.folio ?? 1) % 2 === 1;
+  const left = page.front || odd ? m.innerMm + m.bindingMm : m.outerMm;
+  const right = page.front || odd ? m.outerMm : m.innerMm + m.bindingMm;
+  const w = paper.widthMm;
+  const h = paper.heightMm;
+  const chapter = doc.chapters.find((c) => c.chapterId === page.chapterId);
+
+  return (
+    <div
+      className="ts-doc-paper"
+      style={{
+        width: `${w * (96 / 25.4) * scale}px`,
+        height: `${h * (96 / 25.4) * scale}px`,
+      }}
+    >
+      <div
+        className="ts-doc-paper-inner"
+        style={{
+          width: `${w * (96 / 25.4)}px`,
+          height: `${h * (96 / 25.4)}px`,
+          transform: `scale(${scale})`,
+          fontFamily: fontCss(spec),
+        }}
+      >
+        {page.role === "cover" ? (
+          <div
+            className="ts-doc-cover"
+            style={{ padding: `${m.topMm}mm ${right}mm ${m.bottomMm}mm ${left}mm` }}
+          >
+            {doc.cover.image ? <img src={doc.cover.image} alt="" /> : null}
+            <div className="title">{doc.cover.title}</div>
+            {doc.cover.subtitle ? <div className="sub">{doc.cover.subtitle}</div> : null}
+            <div className="author">{doc.cover.author}</div>
+          </div>
+        ) : page.role === "blank" ? (
+          <div className="ts-doc-blank-page">
+            <span>空白页</span>
+          </div>
+        ) : page.role === "plate" ? (
+          <div className="ts-doc-plate-page">
+            {page.fragments[0]?.image?.src ? <img src={page.fragments[0].image.src} alt="" /> : null}
+          </div>
+        ) : (
+          <>
+            {doc.headerFooter.enabled && !page.front && page.role !== "volume" ? (
+              <div
+                className="ts-doc-hf"
+                style={{
+                  top: `${m.headerMm ?? 6}mm`,
+                  left: `${left}mm`,
+                  width: `${w - left - right}mm`,
+                  fontSize: `${Math.max(8, spec.sizePt - 2)}pt`,
+                  textAlign: doc.headerFooter.oddEven ? (odd ? "right" : "left") : "left",
+                  borderBottom: doc.headerFooter.showRule ? "0.2mm solid #ddd" : undefined,
+                }}
+              >
+                {doc.headerFooter.chapterOnHeader ? chapterTitle || doc.cover.title : doc.cover.title}
+              </div>
+            ) : null}
+            <div
+              className="ts-doc-body"
+              style={{
+                top: `${page.role === "volume" ? m.topMm + (h - m.topMm - m.bottomMm) * 0.3 : m.topMm}mm`,
+                left: `${left}mm`,
+                width: `${w - left - right}mm`,
+                height: `${h - m.topMm - m.bottomMm}mm`,
+                writingMode: spec.flow === "vertical-mn" ? "vertical-lr" : undefined,
+              }}
+            >
+              {page.fragments.map((f, fi) => {
+                if (f.kind === "image" && f.image) {
+                  return (
+                    <div key={`${f.blockId}_${fi}`} className="ts-doc-frag-image">
+                      <img src={f.image.src} alt="" />
+                    </div>
+                  );
+                }
+                if (f.kind === "toc") {
+                  return (
+                    <div key={`${f.blockId}_${fi}`} className="ts-doc-toc">
+                      {f.lines.map((ln, li) => {
+                        const [label, pageNo] = ln.text.split("\u0000");
+                        return (
+                          <div key={li} className="ts-doc-toc-row">
+                            <span>{label}</span>
+                            <i />
+                            <b>{pageNo ?? ""}</b>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                }
+                return (
+                  <EditableFragment
+                    key={`${f.blockId}_${fi}`}
+                    doc={doc}
+                    chapter={chapter}
+                    chapterId={page.chapterId ?? ""}
+                    fragment={f}
+                    activeKey={activeKey}
+                    onActive={onActive}
+                    onCommitBlock={onCommitBlock}
+                    onCommitTitle={onCommitTitle}
+                    onSplitParagraph={onSplitParagraph}
+                  />
+                );
+              })}
+            </div>
+            {page.role !== "volume" && folioLabel(page, doc) ? (
+              <div
+                className="ts-doc-hf folio"
+                style={{
+                  top: `${h - (m.footerMm ?? 6)}mm`,
+                  left: `${left}mm`,
+                  width: `${w - left - right}mm`,
+                  fontSize: `${Math.max(8, spec.sizePt - 2)}pt`,
+                  textAlign:
+                    doc.headerFooter.folioAlign === "left"
+                      ? "left"
+                      : doc.headerFooter.folioAlign === "center"
+                        ? "center"
+                        : doc.headerFooter.folioAlign === "right"
+                          ? "right"
+                          : odd
+                            ? "right"
+                            : "left",
+                }}
+              >
+                {folioLabel(page, doc)}
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ───────── 导出编辑器 ───────── */
+
+function ExportEditor({
+  format,
+  setFormat,
+  doc,
+  result,
+  pages,
+  titles,
+  initialChapterId,
+  onClose,
+  onCommitBlock,
+  onCommitTitle,
+  onDeleteBlock,
+  onAppendParagraph,
+  onSplitParagraph,
+  onAddBlank,
+  onAddPlate,
+  onRemoveInsert,
+  onPatchTypography,
+  onExport,
+  busy,
+  note,
+  noteOk,
+}: {
+  format: ExportFormat;
+  setFormat: (f: ExportFormat) => void;
+  doc: LayoutDoc;
+  result: LayoutResult;
+  pages: LaidPage[];
+  titles: Record<string, string>;
+  initialChapterId?: string;
+  onClose: () => void;
+  onCommitBlock: (chapterId: string, blockId: string, paraIndex: number, text: string) => void;
+  onCommitTitle: (chapterId: string, title: string) => void;
+  onDeleteBlock: (chapterId: string, blockId: string, paraIndex: number) => void;
+  onAppendParagraph: (chapterId: string) => void;
+  onSplitParagraph: (chapterId: string, blockId: string, paraIndex: number, before: string, after: string) => void;
+  onAddBlank: (pageIndex: number) => void;
+  onAddPlate: (pageIndex: number, src: string) => void;
+  onRemoveInsert: (pageId: string) => void;
+  onPatchTypography: (patch: Partial<TypeSpec>) => void;
+  onExport: (format: ExportFormat, settings: ExportSettings, chapterId: string) => void;
+  busy: boolean;
+  note: string;
+  noteOk: boolean;
+}) {
+  const firstIndex = Math.max(
+    0,
+    pages.findIndex((p) => p.chapterId === initialChapterId),
+  );
+  const [chapterId, setChapterId] = useState(initialChapterId || doc.chapters[0]?.chapterId || "");
+  const [pageId, setPageId] = useState(pages[firstIndex]?.id || pages[0]?.id || "");
+  const [settings, setSettings] = useState<ExportSettings>(DEFAULT_EXPORT_SETTINGS);
+  const [tab, setTab] = useState<"home" | "insert" | "page" | "view" | "export">("home");
+  const [railOpen, setRailOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 980);
+  const [optsOpen, setOptsOpen] = useState(() => typeof window !== "undefined" && window.innerWidth > 980);
+  const [fitMode, setFitMode] = useState(true);
+  const [zoom, setZoom] = useState(1);
+  const [fitScale, setFitScale] = useState(0.9);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const imageRef = useRef<HTMLInputElement | null>(null);
+
+  const currentPage = pages.find((p) => p.id === pageId) ?? pages[0];
+  const pageIndex = currentPage ? pages.indexOf(currentPage) : 0;
+  const chapter = doc.chapters.find((c) => c.chapterId === (currentPage?.chapterId || chapterId));
+  const chapterTitle =
+    chapter?.blocks.find((b) => b.kind === "title")?.text ||
+    titles[currentPage?.chapterId || chapterId] ||
+    chapter?.chapterId ||
+    "未命名章节";
+  const paper = doc.paper === "custom" ? doc.paperCustom : PAPERS[doc.paper];
+  const pageW = paper.widthMm * (96 / 25.4);
+  const pageH = paper.heightMm * (96 / 25.4);
+
+  useEffect(() => {
+    if (!pages.length) return;
+    if (pages.some((p) => p.id === pageId)) return;
+    const idx = pages.findIndex((p) => p.chapterId === chapterId);
+    const next = pages[idx >= 0 ? idx : 0];
+    setPageId(next?.id || "");
+  }, [pages, pageId, chapterId]);
+
+  useEffect(() => {
+    if (!currentPage) return;
+    if (currentPage.chapterId) setChapterId(currentPage.chapterId);
+    setActiveKey(null);
+  }, [currentPage?.id]);
+
+  useEffect(() => {
+    setFitMode(true);
+  }, [currentPage?.id, format]);
+
+  useEffect(() => {
+    const t = setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    let narrow = window.innerWidth <= 980;
+    const onResize = () => {
+      const next = window.innerWidth <= 980;
+      if (next !== narrow) {
+        setRailOpen(!next);
+        setOptsOpen(!next);
+        narrow = next;
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const measure = () => {
+      const narrow = window.innerWidth <= 980;
+      const w = Math.max(0, el.clientWidth - (narrow ? 24 : 56));
+      const h = Math.max(0, el.clientHeight - (narrow ? 24 : 52));
+      const next = narrow
+        ? Math.min(1.55, w / pageW)
+        : Math.max(0.3, Math.min(1.55, Math.min(w / pageW, h / pageH)));
+      setFitScale(Number.isFinite(next) ? next : 0.9);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [pageW, pageH, railOpen, optsOpen]);
+
+  const scale = fitMode ? fitScale : zoom;
+  const zoomPct = Math.round(scale * 100);
+  const chapterPages = pages.filter((p) => p.chapterId === (currentPage?.chapterId || chapterId));
+  const firstChapterPage = pages.findIndex((p) => p.chapterId === (currentPage?.chapterId || chapterId));
+
+  const activeBlockId = activeKey ? activeKey.slice(0, activeKey.lastIndexOf(":")) : "";
+  const activeFrag = currentPage?.fragments.find((f) => `${f.blockId}:${f.lines[0]?.start ?? 0}` === activeKey);
+  const activeBlock = chapter?.blocks.find((b) => b.id === activeBlockId);
+  const activeFull =
+    !!activeFrag &&
+    activeFrag.startsHere &&
+    !!activeBlock?.source &&
+    (activeFrag.lines[activeFrag.lines.length - 1]?.end ?? 0) >= activeBlock.text.trimEnd().length;
+
+  const jumpPage = (index: number) => {
+    const p = pages[Math.max(0, Math.min(pages.length - 1, index))];
+    if (!p) return;
+    setPageId(p.id);
+    if (p.chapterId) setChapterId(p.chapterId);
+    setActiveKey(null);
+  };
+
+  const jumpChapter = (id: string) => {
+    const idx = pages.findIndex((p) => p.chapterId === id);
+    setChapterId(id);
+    jumpPage(idx >= 0 ? idx : 0);
+  };
+
+  const focusFirstText = () => {
+    const el = canvasRef.current?.querySelector<HTMLElement>(".ts-doc-frag-text[contenteditable='true']");
+    el?.focus();
+  };
+
+  const deleteActive = () => {
+    if (!activeFrag || !activeBlock?.source || !activeFull) return;
+    onDeleteBlock(activeBlock.source.chapterId, activeBlock.id, activeBlock.source.paraIndex);
+    setActiveKey(null);
+  };
+
+  const chooseImage = () => imageRef.current?.click();
+
+  const overDoc: LayoutDoc = {
+    ...doc,
+    includeToc: format === "docx" ? settings.word.toc : doc.includeToc,
+    headerFooter: {
+      ...doc.headerFooter,
+      enabled:
+        format === "docx"
+          ? settings.word.pageNumbers || settings.word.header
+          : format === "pdf"
+            ? settings.pdf.header
+            : doc.headerFooter.enabled,
+      chapterOnHeader: format === "docx" ? settings.word.headerChapter : doc.headerFooter.chapterOnHeader,
+    },
+    bleedMm: format === "pdf" ? Math.max(0, settings.pdf.bleedMm) : doc.bleedMm,
+    cropMarks: format === "pdf" ? settings.pdf.cropMarks : doc.cropMarks,
+  };
+
+  const formatSwitch = (
+    <div className="ts-doc-format-switch">
+      {(Object.keys(FORMAT_TITLE) as ExportFormat[]).map((f) => (
+        <button key={f} className={format === f ? "on" : ""} onClick={() => setFormat(f)}>
+          {FORMAT_TITLE[f]}
+        </button>
+      ))}
+    </div>
+  );
+
+  const ribbon =
+    tab === "home" ? (
+      <>
+        <div className="ts-doc-rgroup">
+          <span>编辑</span>
+          <div>
+            <button className="ribbon-btn wide" onClick={() => chapter && onAppendParagraph(chapter.chapterId)}>
+              ＋ 新段
+            </button>
+            <button className="ribbon-btn" onClick={deleteActive} disabled={!activeFull} title="删除当前这一整段">
+              删段
+            </button>
+            <button className="ribbon-btn ts-edit-locate" onClick={focusFirstText} title="把光标定位到本页第一段">
+              定位
+            </button>
+          </div>
+        </div>
+        <div className="ts-doc-rgroup">
+          <span>正文</span>
+          <div className="ts-doc-typebar">
+            <div className="ts-doc-fontseg" role="group" aria-label="正文字体">
+              {(["sans", "serif", "kai"] as const).map((f) => (
+                <button
+                  key={f}
+                  className={doc.typography.cjk === f ? "on" : ""}
+                  onClick={() => onPatchTypography({ cjk: f })}
+                >
+                  {f === "sans" ? "黑体" : f === "serif" ? "宋体" : "楷体"}
+                </button>
+              ))}
+            </div>
+            <div className="ts-doc-stepper" title="正文字号，单位 pt">
+              <button onClick={() => onPatchTypography({ sizePt: Math.max(7.5, doc.typography.sizePt - 0.5) })}>−</button>
+              <b>
+                {doc.typography.sizePt.toFixed(1)}
+                <em>pt</em>
+              </b>
+              <button onClick={() => onPatchTypography({ sizePt: Math.min(24, doc.typography.sizePt + 0.5) })}>＋</button>
+            </div>
+            <div className="ts-doc-stepper ts-doc-leading" title="行距倍数">
+              <button onClick={() => onPatchTypography({ leading: Math.max(1.1, doc.typography.leading - 0.05) })}>−</button>
+              <b>
+                {doc.typography.leading.toFixed(2)}
+                <em>×</em>
+              </b>
+              <button onClick={() => onPatchTypography({ leading: Math.min(2.4, doc.typography.leading + 0.05) })}>＋</button>
+            </div>
+          </div>
+        </div>
+        <div className="ts-doc-rgroup ts-page-group">
+          <span>页面</span>
+          <div>
+            <button className="ribbon-btn sq" onClick={() => jumpPage(pageIndex - 1)} disabled={pageIndex <= 0} title="上一页">
+              ‹
+            </button>
+            <span className="ribbon-page">
+              {pageIndex + 1}/{pages.length}
+            </span>
+            <button
+              className="ribbon-btn sq"
+              onClick={() => jumpPage(pageIndex + 1)}
+              disabled={pageIndex >= pages.length - 1}
+              title="下一页"
+            >
+              ›
+            </button>
+            <button className="ribbon-btn" onClick={() => onAddBlank(pageIndex)} title="在当前页后插一页空白页">
+              ＋空白页
+            </button>
+            <button className="ribbon-btn" onClick={() => imageRef.current?.click()} title="在当前页后插一页图片">
+              插图
+            </button>
+          </div>
+        </div>
+        <div className="ts-doc-rgroup ts-chapter-group">
+          <span>章节</span>
+          <div>
+            <select className="ribbon-select" value={chapterId} onChange={(e) => jumpChapter(e.target.value)}>
+              {doc.chapters.map((c) => (
+                <option key={c.chapterId} value={c.chapterId}>
+                  {c.blocks.find((b) => b.kind === "title")?.text || titles[c.chapterId] || "未命名"}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="ts-doc-rgroup ts-doc-rgroup-end">
+          <span>本页</span>
+          <div className="ts-doc-context">
+            <b>{chapterTitle}</b>
+            <i>
+              第 {pageIndex + 1} 页 · 本章 {chapterPages.length} 页
+            </i>
+          </div>
+        </div>
+      </>
+    ) : tab === "insert" ? (
+      <>
+        <div className="ts-doc-rgroup">
+          <span>正文</span>
+          <div>
+            <button className="ribbon-btn wide" onClick={() => chapter && onAppendParagraph(chapter.chapterId)}>
+              ＋ 新段落
+            </button>
+          </div>
+        </div>
+        {format !== "txt" ? (
+          <>
+            <div className="ts-doc-rgroup">
+              <span>页面</span>
+              <div>
+                <button className="ribbon-btn" onClick={() => onAddBlank(pageIndex)}>
+                  空白页
+                </button>
+                <button className="ribbon-btn" onClick={chooseImage}>
+                  插图页
+                </button>
+              </div>
+            </div>
+            <div className="ts-doc-rgroup grow">
+              <span>图片</span>
+              <div className="ts-doc-ribbon-info">
+                {doc.cover.image ? "插入当前书封作为整页插图；也可以从本地选图。" : "从本地选一张图，按整页插图排版。"}
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="ts-doc-rgroup grow">
+            <span>纯文本</span>
+            <div className="ts-doc-ribbon-info">TXT 不插页、不管纸张，正文和章名照样在纸面上直接改。</div>
+          </div>
+        )}
+      </>
+    ) : tab === "page" ? (
+      <>
+        <div className="ts-doc-rgroup">
+          <span>翻页</span>
+          <div>
+            <button className="ribbon-btn" onClick={() => jumpPage(pageIndex - 1)} disabled={pageIndex <= 0}>
+              ‹ 上一页
+            </button>
+            <button className="ribbon-btn" onClick={() => jumpPage(pageIndex + 1)} disabled={pageIndex >= pages.length - 1}>
+              下一页 ›
+            </button>
+          </div>
+        </div>
+        <div className="ts-doc-rgroup">
+          <span>本章</span>
+          <div>
+            <button className="ribbon-btn" onClick={() => jumpPage(firstChapterPage)} disabled={firstChapterPage < 0}>
+              章首页
+            </button>
+            <button className="ribbon-btn" onClick={() => jumpPage(firstChapterPage + chapterPages.length - 1)} disabled={!chapterPages.length}>
+              章末页
+            </button>
+          </div>
+        </div>
+        {format !== "txt" ? (
+          <div className="ts-doc-rgroup">
+            <span>插页</span>
+            <div>
+              <button className="ribbon-btn" onClick={() => onAddBlank(pageIndex)}>
+                加空白页
+              </button>
+              <button className="ribbon-btn" onClick={chooseImage}>
+                加插图页
+              </button>
+              <button className="ribbon-btn" onClick={() => currentPage?.inserted && onRemoveInsert(currentPage.id)} disabled={!currentPage?.inserted}>
+                删插页
+              </button>
+            </div>
+          </div>
+        ) : null}
+        <div className="ts-doc-rgroup grow">
+          <span>页码</span>
+          <div className="ts-doc-ribbon-info">
+            第 {pageIndex + 1} / {pages.length} 页 · {chapterPages.length} 页属于本章
+          </div>
+        </div>
+      </>
+    ) : tab === "view" ? (
+      <>
+        <div className="ts-doc-rgroup">
+          <span>缩放</span>
+          <div>
+            <button className="ribbon-btn sq" onClick={() => { setFitMode(false); setZoom(Math.max(0.3, Number((scale - 0.1).toFixed(2)))); }}>
+              −
+            </button>
+            <span className="ribbon-zoom">{zoomPct}%</span>
+            <button className="ribbon-btn sq" onClick={() => { setFitMode(false); setZoom(Math.min(1.55, Number((scale + 0.1).toFixed(2)))); }}>
+              ＋
+            </button>
+            <button className="ribbon-btn" onClick={() => setFitMode(true)}>
+              适合整页
+            </button>
+          </div>
+        </div>
+        <div className="ts-doc-rgroup">
+          <span>面板</span>
+          <div>
+            <button className={`ribbon-btn${railOpen ? " on" : ""}`} onClick={() => setRailOpen((v) => !v)}>
+              页面缩略图
+            </button>
+            <button className={`ribbon-btn${optsOpen ? " on" : ""}`} onClick={() => setOptsOpen((v) => !v)}>
+              导出选项
+            </button>
+          </div>
+        </div>
+      </>
+    ) : (
+      <>
+        <div className="ts-doc-rgroup">
+          <span>范围</span>
+          <div>
+            <button className={`ribbon-btn${settings.scope === "book" ? " on" : ""}`} onClick={() => setSettings((s) => ({ ...s, scope: "book" }))}>
+              全书
+            </button>
+            <button className={`ribbon-btn${settings.scope === "chapter" ? " on" : ""}`} onClick={() => setSettings((s) => ({ ...s, scope: "chapter" }))}>
+              当前章
+            </button>
+          </div>
+        </div>
+        <div className="ts-doc-rgroup ts-format-group">
+          <span>格式</span>
+          <div>{formatSwitch}</div>
+        </div>
+        <div className="ts-doc-rgroup grow">
+          <span>提示</span>
+          <div className="ts-doc-ribbon-info">{FORMAT_HINT[format]}</div>
+        </div>
+      </>
+    );
+
+  return createPortal(
+    <div
+      className={`ts-docstudio${railOpen ? "" : " rail-closed"}${optsOpen ? "" : " opts-closed"}`}
+      data-format={format}
+      style={{ position: "fixed", inset: 0, width: "100vw", height: "100vh" }}
+    >
+      <header className="ts-doc-top">
+        <button className="ts-doc-back" onClick={onClose} title="关闭编辑器">
+          ‹
+        </button>
+        <div className="ts-doc-title">
+          <b>{doc.cover.title || "未命名书籍"}</b>
+          <span>
+            {FORMAT_TITLE[format]} 编辑器 · 第 {pageIndex + 1} / {pages.length} 页 · {chapterTitle}
+          </span>
+        </div>
+        {formatSwitch}
+        <select
+          className="ts-doc-format-mobile"
+          value={format}
+          onChange={(e) => setFormat(e.target.value as ExportFormat)}
+          aria-label="导出格式"
+        >
+          {(Object.keys(FORMAT_TITLE) as ExportFormat[]).map((f) => (
+            <option key={f} value={f}>
+              {FORMAT_TITLE[f]}
+            </option>
+          ))}
+        </select>
+        <button className="ts-doc-export" onClick={() => onExport(format, settings, chapterId)} disabled={busy}>
+          {busy ? "正在写…" : `导出 ${FORMAT_TITLE[format]}`}
+        </button>
+      </header>
+
+      <nav className="ts-doc-tabs">
+        {(
+          [
+            ["home", "开始"],
+            ["insert", "插入"],
+            ["page", "页面"],
+            ["view", "视图"],
+            ["export", "导出"],
+          ] as const
+        ).map(([key, label]) => (
+          <button key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      <div className="ts-doc-ribbon">{ribbon}</div>
+
+      <div className="ts-doc-main">
+        <aside className="ts-doc-pages">
+          <button className="ts-doc-rail-toggle" onClick={() => setRailOpen((v) => !v)} title={railOpen ? "收起页面栏" : "展开页面栏"}>
+            {railOpen ? "‹" : "›"}
+          </button>
+          {railOpen ? (
+            <>
+              <div className="ts-doc-pages-head">
+                <div>
+                  <b>页面</b>
+                  <span>{pages.length} 页 · {result.signatureSheets} 印张</span>
+                </div>
+                <button onClick={() => setRailOpen(false)} title="收起">×</button>
+              </div>
+              <div className="ts-doc-pages-scroll">
+                {pages.map((p, i) => {
+                  const prev = pages[i - 1];
+                  const chapterChange =
+                    i === 0 ||
+                    (p.chapterId
+                      ? prev?.chapterId !== p.chapterId
+                      : prev?.front !== p.front || prev?.inserted !== p.inserted);
+                  const groupLabel = p.chapterId
+                    ? titles[p.chapterId] || "未命名章节"
+                    : p.front
+                      ? "卷首 · 封面 / 目录"
+                      : p.inserted
+                        ? "插页"
+                        : "";
+                  return (
+                    <Fragment key={p.id}>
+                      {chapterChange && groupLabel ? <div className="ts-doc-pages-sep">{groupLabel}</div> : null}
+                      <button
+                        className={`ts-doc-pageitem${p.id === currentPage?.id ? " on" : ""}`}
+                        onClick={() => jumpPage(i)}
+                        title={p.chapterId ? titles[p.chapterId] || "章节页" : p.front ? "卷首页" : "插页"}
+                      >
+                        <PageThumb doc={doc} page={p} width={92} />
+                        <span>{i + 1}</span>
+                      </button>
+                    </Fragment>
+                  );
+                })}
+              </div>
+            </>
+          ) : null}
+        </aside>
+
+        <main className="ts-doc-canvas" ref={canvasRef}>
+          <div className="ts-doc-canvas-inner">
+            {currentPage ? (
+              <EditablePaper
+                doc={overDoc}
+                page={currentPage}
+                scale={scale}
+                chapterTitle={currentPage.chapterId ? titles[currentPage.chapterId] : undefined}
+                activeKey={activeKey}
+                onActive={setActiveKey}
+                onCommitBlock={onCommitBlock}
+                onCommitTitle={onCommitTitle}
+                onSplitParagraph={onSplitParagraph}
+              />
+            ) : (
+              <div className="ts-doc-empty">这本书还没有可排的页。</div>
+            )}
+          </div>
+        </main>
+
+        <aside className="ts-doc-opts">
+          <button className="ts-doc-opt-toggle" onClick={() => setOptsOpen((v) => !v)} title={optsOpen ? "收起选项" : "展开选项"}>
+            {optsOpen ? "›" : "‹"}
+          </button>
+          {optsOpen ? (
+            <>
+              <div className="ts-doc-opts-head">
+                <div>
+                  <b>{format === "docx" ? "Word 文档" : format === "pdf" ? "PDF 印刷" : format === "html" ? "HTML 网页" : "TXT 纯文本"}</b>
+                  <span>{FORMAT_HINT[format]}</span>
+                </div>
+                <button onClick={() => setOptsOpen(false)} title="收起">×</button>
+              </div>
+
+              <div className="ts-doc-opts-scroll">
+                <div className="ts-doc-pageinfo">
+                  <div>
+                    <span>纸张</span>
+                    <b>{doc.paper === "custom" ? `${doc.paperCustom.widthMm} × ${doc.paperCustom.heightMm} mm` : PAPERS[doc.paper].label}</b>
+                  </div>
+                  <div>
+                    <span>页边距</span>
+                    <b>{doc.margin.topMm} / {doc.margin.innerMm} / {doc.margin.bottomMm} / {doc.margin.outerMm} mm</b>
+                  </div>
+                  <div>
+                    <span>本章</span>
+                    <b>{chapterPages.length} 页 · {chapter?.blocks.filter((b) => b.kind === "p" || b.kind === "quote").reduce((n, b) => n + b.text.replace(/\s+/g, "").length, 0)} 字</b>
+                  </div>
+                </div>
+
+                <div className="ts-sec">导出范围</div>
+                <div className="ts-pair">
+                  <button className={`ts-chip${settings.scope === "book" ? " on" : ""}`} onClick={() => setSettings((s) => ({ ...s, scope: "book" }))}>
+                    全书
+                  </button>
+                  <button className={`ts-chip${settings.scope === "chapter" ? " on" : ""}`} onClick={() => setSettings((s) => ({ ...s, scope: "chapter" }))}>
+                    当前章
+                  </button>
+                </div>
+
+                {format === "docx" ? (
+                  <>
+                    <div className="ts-sec">Word 结构</div>
+                    <label className="ts-check"><input type="checkbox" checked={settings.word.cover} onChange={(e) => setSettings((s) => ({ ...s, word: { ...s.word, cover: e.target.checked } }))} />带封面页</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.word.toc} onChange={(e) => setSettings((s) => ({ ...s, word: { ...s.word, toc: e.target.checked } }))} />插入 Word 目录域</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.word.pageNumbers} onChange={(e) => setSettings((s) => ({ ...s, word: { ...s.word, pageNumbers: e.target.checked } }))} />页脚页码</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.word.header} onChange={(e) => setSettings((s) => ({ ...s, word: { ...s.word, header: e.target.checked } }))} />页眉</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.word.headerChapter} onChange={(e) => setSettings((s) => ({ ...s, word: { ...s.word, headerChapter: e.target.checked } }))} />页眉显示章名</label>
+                    <div className="ts-hint">这就是 Word 的纸面视图：页边、页眉、页码和分页都按当前版面走；文字直接在纸上改。</div>
+                  </>
+                ) : null}
+
+                {format === "pdf" ? (
+                  <>
+                    <div className="ts-sec">印刷参数</div>
+                    <label className="ts-check"><input type="checkbox" checked={settings.pdf.cover} onChange={(e) => setSettings((s) => ({ ...s, pdf: { ...s.pdf, cover: e.target.checked } }))} />带封面页</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.pdf.header} onChange={(e) => setSettings((s) => ({ ...s, pdf: { ...s.pdf, header: e.target.checked } }))} />页眉页码</label>
+                    <div className="ts-pair">
+                      <div className="ts-field"><label>出血 mm</label><input type="number" step="1" value={settings.pdf.bleedMm} onChange={(e) => setSettings((s) => ({ ...s, pdf: { ...s.pdf, bleedMm: Math.max(0, Number(e.target.value) || 0) } }))} /></div>
+                      <div className="ts-field"><label>裁切线</label><select value={settings.pdf.cropMarks ? "on" : "off"} onChange={(e) => setSettings((s) => ({ ...s, pdf: { ...s.pdf, cropMarks: e.target.value === "on" } }))}><option value="on">画</option><option value="off">不画</option></select></div>
+                    </div>
+                    <div className="ts-hint">PDF 编辑器里的页就是最终 PDF 的页；出血与裁切线只影响印刷厂那一份，不改屏幕页。</div>
+                  </>
+                ) : null}
+
+                {format === "txt" ? (
+                  <>
+                    <div className="ts-sec">纯文本结构</div>
+                    <label className="ts-check"><input type="checkbox" checked={settings.txt.title} onChange={(e) => setSettings((s) => ({ ...s, txt: { ...s.txt, title: e.target.checked } }))} />开头写书名</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.txt.author} onChange={(e) => setSettings((s) => ({ ...s, txt: { ...s.txt, author: e.target.checked } }))} />开头写作者</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.txt.chapterNo} onChange={(e) => setSettings((s) => ({ ...s, txt: { ...s.txt, chapterNo: e.target.checked } }))} />章名带编号</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.txt.blankLine} onChange={(e) => setSettings((s) => ({ ...s, txt: { ...s.txt, blankLine: e.target.checked } }))} />段间空一行</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.txt.indent} onChange={(e) => setSettings((s) => ({ ...s, txt: { ...s.txt, indent: e.target.checked } }))} />每段前缩进两格</label>
+                    <div className="ts-field"><label>章间分隔</label><select value={settings.txt.separator} onChange={(e) => setSettings((s) => ({ ...s, txt: { ...s.txt, separator: e.target.value } }))}><option value="">空行</option><option value="---">---</option><option value="***">***</option><option value="line">横线</option></select></div>
+                    <div className="ts-pair">
+                      <div className="ts-field"><label>每行字数（0 不折）</label><input type="number" value={settings.txt.width} onChange={(e) => setSettings((s) => ({ ...s, txt: { ...s.txt, width: Math.max(0, Number(e.target.value) || 0) } }))} /></div>
+                      <div className="ts-field"><label>换行</label><select value={settings.txt.eol} onChange={(e) => setSettings((s) => ({ ...s, txt: { ...s.txt, eol: e.target.value as "lf" | "crlf" } }))}><option value="lf">LF</option><option value="crlf">CRLF</option></select></div>
+                    </div>
+                    <label className="ts-check"><input type="checkbox" checked={settings.txt.bom} onChange={(e) => setSettings((s) => ({ ...s, txt: { ...s.txt, bom: e.target.checked } }))} />UTF-8 BOM</label>
+                  </>
+                ) : null}
+
+                {format === "html" ? (
+                  <>
+                    <div className="ts-sec">网页版式</div>
+                    <div className="ts-field"><label>输出方式</label><select value={settings.html.mode} onChange={(e) => setSettings((s) => ({ ...s, html: { ...s.html, mode: e.target.value as "flow" | "paged" } }))}><option value="flow">网页流式</option><option value="paged">分页纸面（和 PDF 同一版）</option></select></div>
+                    <div className="ts-field"><label>主题</label><select value={settings.html.theme} onChange={(e) => setSettings((s) => ({ ...s, html: { ...s.html, theme: e.target.value as "paper" | "light" | "dark" } }))}><option value="paper">纸感</option><option value="light">白纸</option><option value="dark">暗色</option></select></div>
+                    <div className="ts-pair">
+                      <div className="ts-field"><label>正文最大宽度 px</label><input type="number" value={settings.html.maxWidth} onChange={(e) => setSettings((s) => ({ ...s, html: { ...s.html, maxWidth: Math.max(420, Number(e.target.value) || 760) } }))} /></div>
+                      <div className="ts-field"><label>强调色</label><input value={settings.html.accent} onChange={(e) => setSettings((s) => ({ ...s, html: { ...s.html, accent: e.target.value } }))} /></div>
+                    </div>
+                    <label className="ts-check"><input type="checkbox" checked={settings.html.toc} onChange={(e) => setSettings((s) => ({ ...s, html: { ...s.html, toc: e.target.checked } }))} />生成目录</label>
+                    <label className="ts-check"><input type="checkbox" checked={settings.html.cover} onChange={(e) => setSettings((s) => ({ ...s, html: { ...s.html, cover: e.target.checked } }))} />带封面头图</label>
+                    <div className="ts-hint">HTML 与 PDF 共用同一套纸面编辑器；选「分页纸面」时导出的网页和 PDF 逐页对应。</div>
+                  </>
+                ) : null}
+
+                <div className="ts-doc-opts-note">
+                  改字会先改版面里的块，再写回 <b>chapters/*.md</b>，最后按新正文重新分页。导出的 Word / PDF / HTML 共用同一份 book.layout.json。
+                </div>
+              </div>
+              <div className="ts-doc-opts-foot">
+                <div className="ts-doc-foot-row">
+                  <span>范围</span>
+                  <b>{settings.scope === "book" ? "全书" : "当前章"}</b>
+                </div>
+                <div className="ts-doc-foot-row">
+                  <span>成品</span>
+                  <b>
+                    {settings.scope === "book" ? pages.length : chapterPages.length} 页 ·{" "}
+                    {settings.scope === "book" ? result.signatureSheets : Math.max(1, Math.ceil(chapterPages.length / 16))} 印张
+                  </b>
+                </div>
+                <button className="ts-doc-foot-export" onClick={() => onExport(format, settings, chapterId)} disabled={busy}>
+                  {busy ? "正在写…" : `导出 ${FORMAT_TITLE[format]}`}
+                </button>
+              </div>
+            </>
+          ) : null}
+        </aside>
+      </div>
+
+      <footer className="ts-doc-status">
+        <div className="ts-doc-status-page">
+          <button onClick={() => jumpPage(pageIndex - 1)} disabled={pageIndex <= 0} title="上一页">
+            ‹
+          </button>
+          <span>
+            第 <b>{currentPage ? pageIndex + 1 : 0}</b> / {pages.length} 页
+          </span>
+          <button onClick={() => jumpPage(pageIndex + 1)} disabled={pageIndex >= pages.length - 1} title="下一页">
+            ›
+          </button>
+        </div>
+        <span className="ts-doc-status-chapter">{chapterTitle}</span>
+        <div className="ts-doc-status-zoom">
+          <button
+            onClick={() => {
+              setFitMode(false);
+              setZoom(Math.max(0.3, Number((scale - 0.1).toFixed(2))));
+            }}
+            title="缩小"
+          >
+            −
+          </button>
+          <span>{zoomPct}%</span>
+          <button
+            onClick={() => {
+              setFitMode(false);
+              setZoom(Math.min(1.55, Number((scale + 0.1).toFixed(2))));
+            }}
+            title="放大"
+          >
+            ＋
+          </button>
+          <button className="fit" onClick={() => setFitMode(true)} title="整页放进画布">
+            适合
+          </button>
+        </div>
+        <span className={`ts-doc-note${noteOk ? "" : " bad"}`}>{note}</span>
+      </footer>
+
+      <input
+        ref={imageRef}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            const src = String(reader.result || "");
+            if (src) onAddPlate(pageIndex, src);
+          };
+          reader.readAsDataURL(file);
+        }}
+      />
+    </div>,
+    document.body,
+  );
+}
 
 export function TypesetStudio({
   project,
@@ -331,20 +1618,21 @@ export function TypesetStudio({
   const [dirty, setDirty] = useState(false);
   const [sel, setSel] = useState(0);
   const [zoom, setZoom] = useState(() => (typeof window !== "undefined" && window.innerWidth < 900 ? 0.42 : 0.8));
+  const [marginUnit, setMarginUnit] = useState<"mm" | "px">("mm");
   const [spread, setSpread] = useState(false);
   const [presets, setPresets] = useState<LayoutPreset[]>(loadPresets);
   const [presetName, setPresetName] = useState("");
   const [presetPick, setPresetPick] = useState("");
   const zoomBy = (delta: number) => setZoom((z) => Math.min(2, Math.max(0.25, Math.round((z + delta) * 100) / 100)));
-  const fitStage = () => {
+  const fitStage = (asSpread = spread) => {
     const stage = stageRef.current;
     if (!stage) return;
     const availW = stage.clientWidth - 64;
     const availH = stage.clientHeight - 120;
     const wPx = paperMm.w * (96 / 25.4);
     const hPx = paperMm.h * (96 / 25.4);
-    const cols = spread ? 2 : 1;
-    setZoom(Math.min(2, Math.max(0.18, Math.min(availW / (wPx * cols + (spread ? 24 : 0)), availH / hPx))));
+    const cols = asSpread ? 2 : 1;
+    setZoom(Math.min(2, Math.max(0.18, Math.min(availW / (wPx * cols + (asSpread ? 16 : 0)), availH / hPx))));
   };
   const [tab, setTab] = useState<"page" | "type" | "book">("page");
   const [editing, setEditing] = useState<{ chapterId: string; blockId: string; paraIndex: number } | null>(null);
@@ -354,7 +1642,7 @@ export function TypesetStudio({
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [noteOk, setNoteOk] = useState(false);
-  const [exOpen, setExOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormat | null>(null);
   const [plateText, setPlateText] = useState("");
   const [confirmDelBody, setConfirmDelBody] = useState(false);
   const [dragId, setDragId] = useState<string>("");
@@ -381,6 +1669,21 @@ export function TypesetStudio({
           if (next.version === 3 && next.typefaceVersion !== 1 && next.typography.cjk === "serif" && next.typography.latin === "Times New Roman") {
             next.typography = { ...next.typography, cjk: "sans", latin: "Arial" };
             next.typefaceVersion = 1;
+            next.revision += 1;
+            next.updatedAt = Date.now();
+            setDirty(true);
+          }
+          /* 30px 是上一版的默认值，不是用户自己选的；一次迁到 45px，避免旧书继续贴边 */
+          if (
+            next.version === 3 &&
+            next.marginVersion !== 1 &&
+            Math.abs(next.margin.topMm - 7.94) < 0.02 &&
+            Math.abs(next.margin.bottomMm - 7.94) < 0.02 &&
+            Math.abs(next.margin.innerMm - 7.94) < 0.02 &&
+            Math.abs(next.margin.outerMm - 7.94) < 0.02
+          ) {
+            next.margin = { ...next.margin, topMm: 11.91, bottomMm: 11.91, innerMm: 11.91, outerMm: 11.91, headerMm: 8, footerMm: 8 };
+            next.marginVersion = 1;
             next.revision += 1;
             next.updatedAt = Date.now();
             setDirty(true);
@@ -602,6 +1905,220 @@ export function TypesetStudio({
     setEditing(null);
   };
 
+  /* 导出编辑器：改正文段落 → 立刻按新正文重排，并写回章节 */
+  const saveExportBlock = async (chapterId: string, blockId: string, paraIndex: number, text: string) => {
+    const nextDoc = setBlockText(doc, chapterId, blockId, text);
+    setDoc(nextDoc);
+    setDirty(true);
+    const nextBody = rebuildBody(project.bodies[chapterId] ?? "", paraIndex, text);
+    const title = project.outline.volumes.flatMap((v) => v.chapters).find((c) => c.id === chapterId)?.title ?? "";
+    const nextProject: Project = {
+      ...project,
+      bodies: { ...project.bodies, [chapterId]: nextBody },
+      outline: {
+        ...project.outline,
+        volumes: project.outline.volumes.map((v) => ({
+          ...v,
+          chapters: v.chapters.map((c) =>
+            c.id === chapterId ? { ...c, words: nextBody.replace(/\s+/g, "").length, updatedAt: Date.now() } : c,
+          ),
+        })),
+      },
+    };
+    onProjectPatch?.(nextProject);
+    try {
+      await api.saveChapter(project.path, chapterId, title, nextBody);
+      setNoteOk(true);
+      setNote(`已同步到《${title || "本章"}》`);
+    } catch (e) {
+      setNoteOk(false);
+      setNote(errText(e));
+    }
+  };
+
+  const saveExportTitle = async (chapterId: string, title: string) => {
+    const clean = title.trim() || "未命名章节";
+    setDoc((d) => ({
+      ...d,
+      chapters: d.chapters.map((c) => ({
+        ...c,
+        blocks: c.blocks.map((b) => (b.kind === "title" ? { ...b, text: clean } : b)),
+      })),
+      revision: d.revision + 1,
+      updatedAt: Date.now(),
+    }));
+    setDirty(true);
+    const nextProject: Project = {
+      ...project,
+      outline: {
+        ...project.outline,
+        volumes: project.outline.volumes.map((v) => ({
+          ...v,
+          chapters: v.chapters.map((c) => (c.id === chapterId ? { ...c, title: clean, updatedAt: Date.now() } : c)),
+        })),
+      },
+    };
+    onProjectPatch?.(nextProject);
+    try {
+      await api.saveChapter(project.path, chapterId, clean, project.bodies[chapterId] ?? "");
+      setNoteOk(true);
+      setNote(`章名已改为《${clean}》`);
+    } catch (e) {
+      setNoteOk(false);
+      setNote(errText(e));
+    }
+  };
+
+  /* 纸面编辑器里按 Enter：把当前整段拆成两段，正文一起落盘 */
+  const splitExportParagraph = async (
+    chapterId: string,
+    _blockId: string,
+    paraIndex: number,
+    before: string,
+    after: string,
+  ) => {
+    const body = project.bodies[chapterId] ?? "";
+    const lines = body.replace(/\r\n/g, "\n").split("\n");
+    let idx = 0;
+    let lineNo = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!lines[i].trim()) continue;
+      if (idx === paraIndex) {
+        lineNo = i;
+        break;
+      }
+      idx += 1;
+    }
+    if (lineNo < 0) return;
+    const left = before.replace(/\s+$/, "");
+    const right = after.replace(/^\s+/, "");
+    const replacement = [left, right].filter(Boolean).join("\n\n");
+    if (!replacement) return;
+    lines[lineNo] = replacement;
+    const nextBody = lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+    const title = project.outline.volumes.flatMap((v) => v.chapters).find((c) => c.id === chapterId)?.title ?? "";
+    const nextProject: Project = {
+      ...project,
+      bodies: { ...project.bodies, [chapterId]: nextBody },
+      outline: {
+        ...project.outline,
+        volumes: project.outline.volumes.map((v) => ({
+          ...v,
+          chapters: v.chapters.map((c) =>
+            c.id === chapterId ? { ...c, words: nextBody.replace(/\s+/g, "").length, updatedAt: Date.now() } : c,
+          ),
+        })),
+      },
+    };
+    setDoc(syncFromProject(doc, nextProject, doc.cover.image));
+    setDirty(true);
+    onProjectPatch?.(nextProject);
+    try {
+      await api.saveChapter(project.path, chapterId, title, nextBody);
+      setNoteOk(true);
+      setNote(`在第 ${paraIndex + 1} 段后分出一段，已写回《${title || "本章"}》`);
+    } catch (e) {
+      setNoteOk(false);
+      setNote(errText(e));
+    }
+  };
+
+  const deleteExportBlock = async (chapterId: string, blockId: string, paraIndex: number) => {
+    const nextBody = removeParagraphs(project.bodies[chapterId] ?? "", [paraIndex]);
+    setDoc((d) => {
+      const source = d.chapters.find((c) => c.chapterId === chapterId);
+      const ch = source
+        ? {
+            ...source,
+            blocks: source.blocks
+              .filter((b) => b.id !== blockId)
+              .map((b) =>
+                b.source && b.source.paraIndex > paraIndex
+                  ? { ...b, source: { ...b.source, paraIndex: b.source.paraIndex - 1 } }
+                  : b,
+              ),
+          }
+        : null;
+      return {
+        ...d,
+        chapters: ch ? d.chapters.map((c) => (c.chapterId === chapterId ? ch : c)) : d.chapters,
+        revision: d.revision + 1,
+        updatedAt: Date.now(),
+      };
+    });
+    setDirty(true);
+    const title = project.outline.volumes.flatMap((v) => v.chapters).find((c) => c.id === chapterId)?.title ?? "";
+    const nextProject: Project = {
+      ...project,
+      bodies: { ...project.bodies, [chapterId]: nextBody },
+      outline: {
+        ...project.outline,
+        volumes: project.outline.volumes.map((v) => ({
+          ...v,
+          chapters: v.chapters.map((c) =>
+            c.id === chapterId ? { ...c, words: nextBody.replace(/\s+/g, "").length, updatedAt: Date.now() } : c,
+          ),
+        })),
+      },
+    };
+    onProjectPatch?.(nextProject);
+    try {
+      await api.saveChapter(project.path, chapterId, title, nextBody);
+      setNoteOk(true);
+      setNote(`删掉了一段，已写回《${title || "本章"}》`);
+    } catch (e) {
+      setNoteOk(false);
+      setNote(errText(e));
+    }
+  };
+
+  const appendExportParagraph = async (chapterId: string) => {
+    const body = project.bodies[chapterId] ?? "";
+    const paraIndex = body.split(/\n+/).filter((x) => x.trim()).length;
+    const nextBody = body.trim() ? `${body.replace(/\s+$/, "")}\n\n` : "";
+    const nextDoc: LayoutDoc = {
+      ...doc,
+      chapters: doc.chapters.map((c) =>
+        c.chapterId === chapterId
+          ? {
+              ...c,
+              blocks: [
+                ...c.blocks,
+                { id: `new-${Date.now()}`, kind: "p", text: "", source: { chapterId, paraIndex, offsetStart: 0, offsetEnd: 0 } },
+              ],
+            }
+          : c,
+      ),
+      revision: doc.revision + 1,
+      updatedAt: Date.now(),
+    };
+    setDoc(nextDoc);
+    setDirty(true);
+    const title = project.outline.volumes.flatMap((v) => v.chapters).find((c) => c.id === chapterId)?.title ?? "";
+    const nextProject: Project = {
+      ...project,
+      bodies: { ...project.bodies, [chapterId]: nextBody },
+      outline: {
+        ...project.outline,
+        volumes: project.outline.volumes.map((v) => ({
+          ...v,
+          chapters: v.chapters.map((c) =>
+            c.id === chapterId ? { ...c, words: nextBody.replace(/\s+/g, "").length, updatedAt: Date.now() } : c,
+          ),
+        })),
+      },
+    };
+    onProjectPatch?.(nextProject);
+    try {
+      await api.saveChapter(project.path, chapterId, title, nextBody);
+      setNoteOk(true);
+      setNote(`在《${title || "本章"}》末尾加了一段，直接往下写`);
+    } catch (e) {
+      setNoteOk(false);
+      setNote(errText(e));
+    }
+  };
+
   const openEditor = (blockId: string, paraIndex: number) => {
     const ch = doc.chapters.find((c) => c.blocks.some((b) => b.id === blockId));
     if (!ch) return;
@@ -612,9 +2129,9 @@ export function TypesetStudio({
     setEditMode("text");
   };
 
-  /** 找到当前页之后第一个「真正另起一块」的位置，插页落在这儿才叫插在后面。 */
-  const pageAnchor = () => {
-    for (let i = sel + 1; i < pages.length; i += 1) {
+  /** 找到指定页之后第一个「真正另起一块」的位置，插页落在这儿才叫插在后面。 */
+  const pageAnchorAt = (startIdx: number) => {
+    for (let i = startIdx + 1; i < pages.length; i += 1) {
       const p = pages[i];
       if (p.inserted) continue;
       if (p.chapterStart && p.chapterId) return { id: p.id, chapterId: p.chapterId };
@@ -623,6 +2140,7 @@ export function TypesetStudio({
     }
     return null;
   };
+  const pageAnchor = () => pageAnchorAt(sel);
 
   const addDivider = (text: string) => {
     const t = text.trim();
@@ -633,28 +2151,38 @@ export function TypesetStudio({
     setNote(`已加扉页「${t}」`);
   };
 
-  const addBlankAfter = () => {
+  const addBlankAt = (index: number) => {
     const blank = blankPage();
-    const anchor = pageAnchor();
+    const anchor = pageAnchorAt(index);
     mutate((d) => (anchor ? insertBeforePage(d, anchor, blank) : insertAtEnd(d, blank)));
     setNoteOk(true);
     setNote("已加一张空白页");
   };
 
-  const addPlate = () => {
-    const src = doc.cover.image;
-    if (!src) {
+  const addBlankAfter = () => addBlankAt(sel);
+
+  const addPlateAt = (index: number, src?: string) => {
+    const image = src || doc.cover.image;
+    if (!image) {
       setNoteOk(false);
       setNote("还没有可用的图片，先在书里设一张封面图");
       return;
     }
     const w = doc.paper === "custom" ? doc.paperCustom.widthMm : PAPERS[doc.paper].widthMm;
     const h = doc.paper === "custom" ? doc.paperCustom.heightMm : PAPERS[doc.paper].heightMm;
-    const plate = platePage(src, w - doc.margin.innerMm - doc.margin.outerMm, h - doc.margin.topMm - doc.margin.bottomMm);
-    const anchor = pageAnchor();
+    const plate = platePage(image, w - doc.margin.innerMm - doc.margin.outerMm, h - doc.margin.topMm - doc.margin.bottomMm);
+    const anchor = pageAnchorAt(index);
     mutate((d) => (anchor ? insertBeforePage(d, anchor, plate) : insertAtEnd(d, plate)));
     setNoteOk(true);
     setNote("已插入一张插图页");
+  };
+
+  const addPlate = () => addPlateAt(sel);
+
+  const removeInsertAt = (pageId: string) => {
+    mutate((d) => removeInsert(d, pageId));
+    setNoteOk(true);
+    setNote("已删除这张插页");
   };
 
   /** 这一页里「整段都在本页」的正文段号；跨页段落不算，避免误删下一页的字。 */
@@ -743,21 +2271,56 @@ export function TypesetStudio({
     setNote("正文页不能直接删：请到章节里删段落，或先加插页改动版面");
   };
 
-  const exportFile = async (kind: "pdf" | "docx" | "html" | "txt") => {
+  /** 导出编辑器：按格式选项生成，正文改动已经先写回章节 */
+  const exportFromEditor = async (format: ExportFormat, settings: ExportSettings, chapterId: string) => {
     if (busy) return;
     setBusy(true);
     setNote("");
     try {
-      /* 先落盘版面：另一台设备读到的是这次导出的同一份页 */
       await api.layoutSave(project.path, JSON.stringify(doc));
       setDirty(false);
-      const html = pagedHtml(doc, result, titles);
-      const name = `${safeName(doc.cover.title)}_${pages.length}页`;
+      let scoped = scopedResult(result, settings.scope, chapterId);
+      let targetDoc = doc;
+      if (format === "docx") {
+        targetDoc = {
+          ...doc,
+          includeToc: settings.word.toc,
+          headerFooter: {
+            ...doc.headerFooter,
+            enabled: settings.word.pageNumbers || settings.word.header,
+            chapterOnHeader: settings.word.headerChapter,
+          },
+        };
+        if (!settings.word.cover) scoped = { ...scoped, pages: scoped.pages.filter((p) => p.role !== "cover") };
+      } else if (format === "pdf") {
+        targetDoc = {
+          ...doc,
+          bleedMm: Math.max(0, settings.pdf.bleedMm),
+          cropMarks: settings.pdf.cropMarks,
+          headerFooter: { ...doc.headerFooter, enabled: settings.pdf.header },
+        };
+        if (!settings.pdf.cover) scoped = { ...scoped, pages: scoped.pages.filter((p) => p.role !== "cover") };
+      }
+
+      const name = `${safeName(doc.cover.title)}_${FORMAT_TITLE[format]}_${pages.length}页`;
+      const builtHtml =
+        format === "html"
+          ? settings.html.mode === "paged"
+            ? pagedHtml(targetDoc, scoped, titles)
+            : flowHtml(doc, settings, titles, settings.scope === "chapter" ? chapterId : undefined)
+          : "";
+      const builtTxt = format === "txt" ? txtBody(doc, settings, titles, settings.scope === "chapter" ? chapterId : undefined) : "";
+      const printDoc = buildPrintDoc(targetDoc, scoped);
+      if (format === "docx") {
+        printDoc.pageNumbers = settings.word.pageNumbers;
+        printDoc.headerEnabled = settings.word.header;
+      }
+
       if (IS_ANDROID) {
-        if (kind === "pdf") {
+        if (format === "pdf") {
           setNote("正在按页写 PDF…");
           const job = await api.printPlayoutMobile(
-            html,
+            builtHtml,
             `${name}.pdf`,
             doc.paper === "custom" ? doc.paperCustom.widthMm : PAPERS[doc.paper].widthMm,
             doc.paper === "custom" ? doc.paperCustom.heightMm : PAPERS[doc.paper].heightMm,
@@ -766,12 +2329,12 @@ export function TypesetStudio({
           try {
             await shareFile(`file://${job.destPath}`, { mimeType: "application/pdf", title: `${name}.pdf` });
           } catch {
-            /* 分享打不开也不影响已落盘 */
+            /* 分享失败也保留文件 */
           }
           setNoteOk(true);
           setNote(job.destPath);
-        } else if (kind === "html") {
-          const path = await api.bookWriteText(project.path, `${name}.html`, html);
+        } else if (format === "html") {
+          const path = await api.bookWriteText(project.path, `${name}.html`, builtHtml);
           try {
             await shareFile(`file://${path}`, { mimeType: "text/html", title: `${name}.html` });
           } catch {
@@ -779,8 +2342,8 @@ export function TypesetStudio({
           }
           setNoteOk(true);
           setNote(path);
-        } else if (kind === "txt") {
-          const path = await api.printExportToApp(buildPrintDoc(doc, result), "txt", `${name}.txt`);
+        } else if (format === "txt") {
+          const path = await api.bookWriteText(project.path, `${name}.txt`, builtTxt);
           try {
             await shareFile(`file://${path}`, { mimeType: "text/plain", title: `${name}.txt` });
           } catch {
@@ -789,7 +2352,7 @@ export function TypesetStudio({
           setNoteOk(true);
           setNote(path);
         } else {
-          const path = await api.printExportToApp(buildPrintDoc(doc, result), "word", `${name}.docx`);
+          const path = await api.printExportToApp(printDoc, "word", `${name}.docx`);
           try {
             await shareFile(`file://${path}`, {
               mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -803,35 +2366,34 @@ export function TypesetStudio({
         }
         return;
       }
-      if (kind === "txt") {
-        const dest = await saveDialog({
-          defaultPath: `${name}.txt`,
-          filters: [{ name: "纯文本", extensions: ["txt"] }],
-        });
+
+      if (format === "txt") {
+        const dest = await saveDialog({ defaultPath: `${name}.txt`, filters: [{ name: "纯文本", extensions: ["txt"] }] });
         if (!dest) return;
-        await api.printExport(buildPrintDoc(doc, result), dest, "txt");
+        await api.writeTextFile(dest, builtTxt);
         setNoteOk(true);
         setNote(dest);
         return;
       }
-      if (kind === "docx") {
-        const dest = await saveDialog({
-          defaultPath: `${name}.docx`,
-          filters: [{ name: "Word", extensions: ["docx"] }],
-        });
+      if (format === "html") {
+        const dest = await saveDialog({ defaultPath: `${name}.html`, filters: [{ name: "HTML", extensions: ["html"] }] });
         if (!dest) return;
-        await api.printExport(buildPrintDoc(doc, result), dest, "word");
+        await api.writeTextFile(dest, builtHtml);
         setNoteOk(true);
         setNote(dest);
         return;
       }
-      const dest = await saveDialog({
-        defaultPath: `${name}.${kind}`,
-        filters: [{ name: kind.toUpperCase(), extensions: [kind] }],
-      });
+      if (format === "docx") {
+        const dest = await saveDialog({ defaultPath: `${name}.docx`, filters: [{ name: "Word", extensions: ["docx"] }] });
+        if (!dest) return;
+        await api.printExport(printDoc, dest, "word");
+        setNoteOk(true);
+        setNote(dest);
+        return;
+      }
+      const dest = await saveDialog({ defaultPath: `${name}.pdf`, filters: [{ name: "PDF", extensions: ["pdf"] }] });
       if (!dest) return;
-      if (kind === "pdf") await api.printPlayout(html, dest);
-      else await api.writeTextFile(dest, html);
+      await api.printPlayout(builtHtml, dest);
       setNoteOk(true);
       setNote(dest);
     } catch (e) {
@@ -842,7 +2404,7 @@ export function TypesetStudio({
     }
   };
 
-  /** 拖动页码条：插页可以拖到任意页前；章首页拖着走等于整章调序。 */
+
   const dropOnPage = (target: LaidPage) => {
     if (!dragId) return;
     const isInsert = doc.inserts.some((it) => it.page.id === dragId);
@@ -966,10 +2528,18 @@ export function TypesetStudio({
     }
   };
 
-  const margin30 = () => {
-    setMargin({ topMm: 7.94, bottomMm: 7.94, innerMm: 7.94, outerMm: 7.94 });
+  const margin45 = () => {
+    setMargin({ topMm: 11.91, bottomMm: 11.91, innerMm: 11.91, outerMm: 11.91, headerMm: 8, footerMm: 8 });
     setNoteOk(true);
-    setNote("页边距已重置为四边 30 px");
+    setNote("页边距已重置为四边 45 px");
+  };
+
+  const marginValue = (mm: number) =>
+    marginUnit === "mm" ? Number(mm.toFixed(2)) : Number((mm / MM_PER_PX).toFixed(1));
+  const readMargin = (raw: string) => {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return null;
+    return marginUnit === "mm" ? Math.max(0, n) : Math.max(0, n * MM_PER_PX);
   };
 
   const paperMm = (() => {
@@ -1009,8 +2579,8 @@ export function TypesetStudio({
           <button className="ts-btn" onClick={() => setZoom((z) => Math.min(1.6, z + 0.1))}>
             ＋
           </button>
-          <button className="ts-btn primary" onClick={() => setExOpen(true)} disabled={busy}>
-            导出
+          <button className="ts-btn primary" onClick={() => setExportFormat("docx")} disabled={busy}>
+            导出编辑器
           </button>
         </div>
       </header>
@@ -1190,10 +2760,10 @@ export function TypesetStudio({
               <button className="ts-chip" onClick={() => zoomBy(-0.1)} title="缩小">−</button>
               <button className="ts-chip ts-zoom-val" onClick={() => setZoom(0.8)} title="回到 80%">{Math.round(zoom * 100)}%</button>
               <button className="ts-chip" onClick={() => zoomBy(0.1)} title="放大">＋</button>
-              <button className="ts-chip" onClick={fitStage} title="按窗口自动适配">适页</button>
+              <button className="ts-chip" onClick={() => fitStage()} title="按窗口自动适配">适页</button>
               <button
                 className={`ts-chip${spread ? " on" : ""}`}
-                onClick={() => { setSpread((s) => !s); setTimeout(fitStage, 0); }}
+                onClick={() => { const next = !spread; setSpread(next); setTimeout(() => fitStage(next), 0); }}
                 title="左右对开预览"
               >
                 对开
@@ -1213,7 +2783,7 @@ export function TypesetStudio({
 
           <div className={`ts-stage-center${spread ? " is-spread" : ""}`}>
             {page ? (
-              <div className="ts-paper-wrap" style={{ width: paperMm.w * (96 / 25.4) * zoom * (spread ? 2 : 1), height: paperMm.h * (96 / 25.4) * zoom }}>
+              <div className="ts-paper-wrap" style={{ width: paperMm.w * (96 / 25.4) * zoom * (spread ? 2 : 1) + (spread ? 16 : 0), height: paperMm.h * (96 / 25.4) * zoom }}>
                 {(spread ? [page, pages[sel + 1]].filter(Boolean) : [page]).map((p, pi) => (
                   <div
                     key={p.id}
@@ -1458,6 +3028,57 @@ export function TypesetStudio({
                 </div>
               </div>
 
+              <div className="ts-pair">
+                <div className="ts-field">
+                  <label>字距 em</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={spec.trackingEm}
+                    onChange={(e) => setSpec({ trackingEm: Math.max(-0.05, Number(e.target.value) || 0) })}
+                  />
+                </div>
+                <div className="ts-field">
+                  <label>正文对齐</label>
+                  <select value={spec.align} onChange={(e) => setSpec({ align: e.target.value as TypeSpec["align"] })}>
+                    <option value="justify">两端对齐</option>
+                    <option value="left">左对齐</option>
+                    <option value="center">居中</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="ts-sec">标题层级</div>
+              <div className="ts-trio">
+                <div className="ts-field">
+                  <label>书名 / 章名</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={spec.titleScale ?? 2.2}
+                    onChange={(e) => setSpec({ titleScale: Math.max(1, Number(e.target.value) || 2.2) })}
+                  />
+                </div>
+                <div className="ts-field">
+                  <label>小节标题</label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    value={spec.headingScale ?? 1.5}
+                    onChange={(e) => setSpec({ headingScale: Math.max(0.8, Number(e.target.value) || 1.5) })}
+                  />
+                </div>
+                <div className="ts-field">
+                  <label>图注</label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    value={spec.captionScale ?? 0.82}
+                    onChange={(e) => setSpec({ captionScale: Math.max(0.5, Number(e.target.value) || 0.82) })}
+                  />
+                </div>
+              </div>
+
               <div className="ts-field">
                 <label>字体</label>
                 <select value={spec.cjk} onChange={(e) => setSpec({ cjk: e.target.value as TypeSpec["cjk"] })}>
@@ -1476,41 +3097,147 @@ export function TypesetStudio({
                 </select>
               </div>
 
-              <div className="ts-field">
-                <label>对齐</label>
-                <select value={spec.align} onChange={(e) => setSpec({ align: e.target.value as TypeSpec["align"] })}>
-                  <option value="justify">两端对齐</option>
-                  <option value="left">左对齐</option>
-                  <option value="center">居中</option>
-                </select>
+              <div className="ts-sec">页边距</div>
+              <div className="ts-unit-row">
+                <span>单位</span>
+                <button className={`ts-chip${marginUnit === "mm" ? " on" : ""}`} onClick={() => setMarginUnit("mm")}>mm</button>
+                <button className={`ts-chip${marginUnit === "px" ? " on" : ""}`} onClick={() => setMarginUnit("px")}>px</button>
+                <span className="ts-hint" style={{ margin: 0 }}>96dpi</span>
               </div>
-
-              <div className="ts-sec">页边距 (mm)</div>
               <div className="ts-pair">
                 <div className="ts-field">
                   <label>上</label>
-                  <input type="number" value={doc.margin.topMm} onChange={(e) => setMargin({ topMm: Number(e.target.value) })} />
+                  <input
+                    type="number"
+                    step={marginUnit === "mm" ? 0.5 : 1}
+                    value={marginValue(doc.margin.topMm)}
+                    onChange={(e) => {
+                      const v = readMargin(e.target.value);
+                      if (v !== null) setMargin({ topMm: v });
+                    }}
+                  />
                 </div>
                 <div className="ts-field">
                   <label>下</label>
-                  <input type="number" value={doc.margin.bottomMm} onChange={(e) => setMargin({ bottomMm: Number(e.target.value) })} />
+                  <input
+                    type="number"
+                    step={marginUnit === "mm" ? 0.5 : 1}
+                    value={marginValue(doc.margin.bottomMm)}
+                    onChange={(e) => {
+                      const v = readMargin(e.target.value);
+                      if (v !== null) setMargin({ bottomMm: v });
+                    }}
+                  />
                 </div>
               </div>
               <div className="ts-pair">
                 <div className="ts-field">
                   <label>内侧</label>
-                  <input type="number" value={doc.margin.innerMm} onChange={(e) => setMargin({ innerMm: Number(e.target.value) })} />
+                  <input
+                    type="number"
+                    step={marginUnit === "mm" ? 0.5 : 1}
+                    value={marginValue(doc.margin.innerMm)}
+                    onChange={(e) => {
+                      const v = readMargin(e.target.value);
+                      if (v !== null) setMargin({ innerMm: v });
+                    }}
+                  />
                 </div>
                 <div className="ts-field">
                   <label>外侧</label>
-                  <input type="number" value={doc.margin.outerMm} onChange={(e) => setMargin({ outerMm: Number(e.target.value) })} />
+                  <input
+                    type="number"
+                    step={marginUnit === "mm" ? 0.5 : 1}
+                    value={marginValue(doc.margin.outerMm)}
+                    onChange={(e) => {
+                      const v = readMargin(e.target.value);
+                      if (v !== null) setMargin({ outerMm: v });
+                    }}
+                  />
                 </div>
+              </div>
+              <div className="ts-field">
+                <label>装订线</label>
+                <input
+                  type="number"
+                  value={marginValue(doc.margin.bindingMm)}
+                  onChange={(e) => {
+                    const v = readMargin(e.target.value);
+                    if (v !== null) setMargin({ bindingMm: v });
+                  }}
+                />
               </div>
               <div className="ts-pair">
                 <div className="ts-field">
-                  <label>装订线</label>
-                  <input type="number" value={doc.margin.bindingMm} onChange={(e) => setMargin({ bindingMm: Number(e.target.value) })} />
+                  <label>页眉距顶</label>
+                  <input
+                    type="number"
+                    value={marginValue(doc.margin.headerMm ?? 8)}
+                    onChange={(e) => {
+                      const v = readMargin(e.target.value);
+                      if (v !== null) setMargin({ headerMm: v });
+                    }}
+                  />
                 </div>
+                <div className="ts-field">
+                  <label>页脚距底</label>
+                  <input
+                    type="number"
+                    value={marginValue(doc.margin.footerMm ?? 8)}
+                    onChange={(e) => {
+                      const v = readMargin(e.target.value);
+                      if (v !== null) setMargin({ footerMm: v });
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="ts-preset-row">
+                <button className="ts-btn" onClick={margin45} style={{ flex: "0 0 auto" }}>
+                  四边 45px
+                </button>
+                <span className="ts-hint" style={{ margin: 0 }}>默认 11.91mm ≈ 45px，四边一样大</span>
+              </div>
+
+              <div className="ts-sec">页眉页脚</div>
+              <label className="ts-check">
+                <input type="checkbox" checked={doc.headerFooter.enabled} onChange={(e) => setHf({ enabled: e.target.checked })} />
+                显示页眉 + 页码
+              </label>
+              <label className="ts-check">
+                <input type="checkbox" checked={doc.headerFooter.chapterOnHeader} onChange={(e) => setHf({ chapterOnHeader: e.target.checked })} />
+                页眉显示章名
+              </label>
+              <label className="ts-check">
+                <input type="checkbox" checked={doc.headerFooter.oddEven} onChange={(e) => setHf({ oddEven: e.target.checked })} />
+                奇偶页左右交替
+              </label>
+              <label className="ts-check">
+                <input type="checkbox" checked={doc.headerFooter.showRule} onChange={(e) => setHf({ showRule: e.target.checked })} />
+                页眉下加分隔线
+              </label>
+              <div className="ts-pair">
+                <div className="ts-field">
+                  <label>页码样式</label>
+                  <select value={doc.headerFooter.folioStyle} onChange={(e) => setHf({ folioStyle: e.target.value as HeaderFooterSpec["folioStyle"] })}>
+                    <option value="arabic">阿拉伯数字</option>
+                    <option value="roman">罗马数字</option>
+                    <option value="chinese">中文数字</option>
+                  </select>
+                </div>
+                <div className="ts-field">
+                  <label>页码位置</label>
+                  <select
+                    value={doc.headerFooter.folioAlign ?? "auto"}
+                    onChange={(e) => setHf({ folioAlign: e.target.value as HeaderFooterSpec["folioAlign"] })}
+                  >
+                    <option value="auto">自动（奇右偶左）</option>
+                    <option value="left">左</option>
+                    <option value="center">居中</option>
+                    <option value="right">右</option>
+                  </select>
+                </div>
+              </div>
+              <div className="ts-pair">
                 <div className="ts-field">
                   <label>页码起始</label>
                   <input
@@ -1519,12 +3246,16 @@ export function TypesetStudio({
                     onChange={(e) => setHf({ folioStart: Number(e.target.value) || 1 })}
                   />
                 </div>
-              </div>
-              <div className="ts-preset-row">
-                <button className="ts-btn" onClick={margin30} style={{ flex: "0 0 auto" }}>
-                  四边 30px
-                </button>
-                <span className="ts-hint" style={{ margin: 0 }}>默认就是 7.94mm ≈ 30px，别再留 22mm</span>
+                <label className="ts-check" style={{ alignSelf: "end", marginBottom: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={doc.chapterRecto}
+                    onChange={(e) =>
+                      mutate((d) => ({ ...d, chapterRecto: e.target.checked, revision: d.revision + 1, updatedAt: Date.now() }))
+                    }
+                  />
+                  章首右页
+                </label>
               </div>
 
               <div className="ts-sec">排版预设</div>
@@ -1581,14 +3312,6 @@ export function TypesetStudio({
               </div>
 
               <label className="ts-check">
-                <input type="checkbox" checked={doc.headerFooter.enabled} onChange={(e) => setHf({ enabled: e.target.checked })} />
-                页眉 + 页码
-              </label>
-              <label className="ts-check">
-                <input type="checkbox" checked={doc.headerFooter.chapterOnHeader} onChange={(e) => setHf({ chapterOnHeader: e.target.checked })} />
-                页眉显示章名
-              </label>
-              <label className="ts-check">
                 <input type="checkbox" checked={doc.includeToc} onChange={(e) => mutate((d) => ({ ...d, includeToc: e.target.checked, revision: d.revision + 1, updatedAt: Date.now() }))} />
                 生成目录页
               </label>
@@ -1625,46 +3348,50 @@ export function TypesetStudio({
               </select>
               <div className="ts-sec">导出</div>
               <div className="ts-export-grid">
-                <button className="ts-btn primary" onClick={() => exportFile("docx")} disabled={busy}>Word（主交付）</button>
-                <button className="ts-btn" onClick={() => exportFile("txt")} disabled={busy}>TXT 纯文本</button>
-                <button className="ts-btn" onClick={() => exportFile("pdf")} disabled={busy}>PDF</button>
-                <button className="ts-btn" onClick={() => exportFile("html")} disabled={busy}>HTML</button>
+                {(Object.keys(FORMAT_TITLE) as ExportFormat[]).map((f) => (
+                  <button
+                    key={f}
+                    className={`ts-btn${f === "docx" ? " primary" : ""}`}
+                    onClick={() => setExportFormat(f)}
+                    disabled={busy}
+                    title={FORMAT_HINT[f]}
+                  >
+                    {FORMAT_TITLE[f]} 编辑器
+                  </button>
+                ))}
               </div>
               <div className="ts-hint">
-                导出用的是当前这份分页结果：{pages.length} 页，{result.signatureSheets} 个 16 页印张。电脑和手机读同一份 book.layout.json。Word 是主交付，TXT 兜底；PDF 只给印刷厂。
+                四种格式都进纸面编辑器：左边翻页、中间是真实纸张、右边是导出选项。点纸上的字直接改，失焦即写回章节并重排。当前 {pages.length} 页、{result.signatureSheets} 个 16 页印张。
               </div>
             </div>
           ) : null}
         </aside>
       </div>
 
-      {exOpen ? (
-        <div className="backdrop" onClick={() => setExOpen(false)}>
-          <div className="ts-modal" onClick={(e) => e.stopPropagation()}>
-            <h3>导出《{doc.cover.title}》</h3>
-            <p>
-              已排好 {pages.length} 页 · {paperMm.w}×{paperMm.h}mm · {result.signatureSheets} 个印张
-            </p>
-            <div className="ts-export-grid">
-              <button className="ts-btn primary" onClick={() => exportFile("docx")} disabled={busy}>
-                Word（主交付）
-              </button>
-              <button className="ts-btn" onClick={() => exportFile("txt")} disabled={busy}>
-                TXT（实在不行用这个）
-              </button>
-              <button className="ts-btn" onClick={() => exportFile("pdf")} disabled={busy}>
-                印刷级 PDF
-              </button>
-              <button className="ts-btn" onClick={() => exportFile("html")} disabled={busy}>
-                分页 HTML
-              </button>
-            </div>
-            {note ? <div className={`ts-note${noteOk ? " ok" : ""}`}>{note}</div> : null}
-            <button className="ts-btn wide" onClick={() => setExOpen(false)}>
-              关闭
-            </button>
-          </div>
-        </div>
+      {exportFormat ? (
+        <ExportEditor
+          format={exportFormat}
+          setFormat={setExportFormat}
+          doc={doc}
+          result={result}
+          pages={pages}
+          titles={titles}
+          initialChapterId={page?.chapterId || doc.chapters[0]?.chapterId}
+          onClose={() => setExportFormat(null)}
+          onCommitBlock={saveExportBlock}
+          onCommitTitle={saveExportTitle}
+          onDeleteBlock={deleteExportBlock}
+          onAppendParagraph={appendExportParagraph}
+          onSplitParagraph={splitExportParagraph}
+          onAddBlank={addBlankAt}
+          onAddPlate={addPlateAt}
+          onRemoveInsert={removeInsertAt}
+          onPatchTypography={setSpec}
+          onExport={exportFromEditor}
+          busy={busy}
+          note={note}
+          noteOk={noteOk}
+        />
       ) : null}
 
       {editing ? (
@@ -1738,4 +3465,6 @@ function curHas(doc: LayoutDoc, chapterId: string, blockId: string, at: number):
   const blk = ch?.blocks.find((b) => b.id === blockId);
   return !!blk?.forcedBreaks?.includes(at);
 }
+
+
 
