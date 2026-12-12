@@ -2019,6 +2019,7 @@
   background: var(--doc-ribbon);
   border-bottom: 1px solid var(--doc-line);
   scrollbar-width: none;
+  flex-basis: 78px;
 }
 .ts-docstudio .ts-doc-ribbon::-webkit-scrollbar { width: 0; height: 0; }
 .ts-docstudio .ts-doc-rgroup { border-right-color: var(--doc-line-soft); }
@@ -2142,4 +2143,121 @@
 }
 @media (max-width: 340px) {
   .ts-docstudio .ts-doc-leading { display: none; }
+}
+
+/* ===== 功能区：带小标题的控件组 ===== */
+.ts-docstudio .ts-doc-rgroup { justify-content: flex-start; gap: 4px; padding: 5px 10px 3px; }
+.ts-docstudio .ts-doc-rgroup > span { line-height: 1.1; }
+.ts-docstudio .ts-doc-typebar { align-items: flex-end; gap: 7px; }
+.ts-doc-mini {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.ts-doc-mini > i {
+  font-style: normal;
+  font-size: 8px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  color: var(--doc-soft);
+  opacity: 0.75;
+  white-space: nowrap;
+}
+.ts-doc-mini .ts-doc-stepper { height: 25px; }
+.ts-doc-mini .ts-doc-stepper b { font-size: 10px; }
+.ts-doc-mini .ts-doc-fontseg button { height: 23px; padding: 0 7px; }
+.ts-docstudio .ts-doc-alignseg button { min-width: 26px; padding: 0 5px; }
+.ts-docstudio .ts-doc-alignseg button.on { font-weight: 650; }
+.ts-docstudio .ts-doc-paragroup .ts-doc-stepper b { min-width: 42px; }
+.ts-docstudio .ts-doc-homefoot { justify-content: space-between; }
+.ts-docstudio .ts-doc-homefoot .ts-doc-context { max-width: none; }
+.ts-docstudio .ts-doc-homefoot .ts-doc-context i { font-size: 9px; }
+
+@media (max-width: 980px) {
+  .ts-docstudio .ts-doc-paragroup,
+  .ts-docstudio .ts-doc-aligncell { display: none; }
+}
+
+.ts-doc-status-meta {
+  margin-left: 10px;
+  color: var(--doc-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ts-docstudio .ts-doc-status-meta { color: var(--doc-soft); opacity: 0.85; }
+
+@media (max-width: 1180px) {
+  .ts-docstudio .ts-doc-paragroup { display: none; }
+}
+@media (max-width: 980px) {
+  .ts-doc-status-meta { display: none; }
+}
+
+/* 文本型分组的标签贴左，避免被拉伸后居中 */
+.ts-docstudio .ts-doc-rgroup.grow { align-items: flex-start; }
+.ts-docstudio .ts-doc-ribbon-info { text-align: left; }
+.ts-docstudio .ribbon-btn.accent {
+  height: 25px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--doc-brand);
+  color: #fff;
+  font-weight: 650;
+}
+.ts-docstudio .ribbon-btn.accent:hover:not(:disabled) { filter: brightness(1.06); }
+.ts-docstudio .ribbon-btn.accent:disabled { opacity: 0.55; cursor: default; }
+
+.ts-docstudio .ts-doc-ribbon-now {
+  margin-left: auto;
+  align-self: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 36%;
+  padding: 0 14px 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--doc-soft);
+  font-variant-numeric: tabular-nums;
+}
+.ts-docstudio .ts-doc-ribbon-now b { color: var(--doc-brand); font-weight: 700; }
+@media (max-width: 1180px) {
+  .ts-docstudio .ts-doc-ribbon-now { display: none; }
+}
+
+/* 分组标签统一贴左 */
+.ts-docstudio .ts-doc-rgroup > span { align-self: flex-start; }
+
+/* 手机端：收起时侧栏不占宽，只留一个悬浮把手，避免盖住纸边 */
+@media (max-width: 980px) {
+  .ts-docstudio .ts-doc-canvas-inner { padding: 14px 22px; }
+  .ts-docstudio.rail-closed .ts-doc-pages,
+  .ts-docstudio.opts-closed .ts-doc-opts {
+    width: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+  }
+  .ts-docstudio .ts-doc-rail-toggle,
+  .ts-docstudio .ts-doc-opt-toggle {
+    top: 50%;
+    width: 17px;
+    height: 27px;
+    margin-top: -14px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--doc-panel) 92%, transparent);
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.12);
+    font-size: 13px;
+  }
+  .ts-docstudio.rail-closed .ts-doc-rail-toggle { right: -19px; }
+  .ts-docstudio.opts-closed .ts-doc-opt-toggle { left: -19px; }
+}
+
+@media (max-width: 380px) {
+  .ts-docstudio .ts-doc-leading-cell { display: none; }
+  .ts-docstudio .ts-doc-mini .ts-doc-fontseg button { padding: 0 5px; }
 }

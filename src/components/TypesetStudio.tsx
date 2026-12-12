@@ -886,6 +886,8 @@ function ExportEditor({
   onAddPlate,
   onRemoveInsert,
   onPatchTypography,
+  onPatchMargin,
+  onPatchPaper,
   onExport,
   busy,
   note,
@@ -908,6 +910,8 @@ function ExportEditor({
   onAddPlate: (pageIndex: number, src: string) => void;
   onRemoveInsert: (pageId: string) => void;
   onPatchTypography: (patch: Partial<TypeSpec>) => void;
+  onPatchMargin: (patch: Partial<MarginSpec>) => void;
+  onPatchPaper: (patch: { paper?: PaperKey; paperCustom?: { widthMm: number; heightMm: number } }) => void;
   onExport: (format: ExportFormat, settings: ExportSettings, chapterId: string) => void;
   busy: boolean;
   note: string;
@@ -984,7 +988,7 @@ function ExportEditor({
     if (!el) return;
     const measure = () => {
       const narrow = window.innerWidth <= 980;
-      const w = Math.max(0, el.clientWidth - (narrow ? 24 : 56));
+      const w = Math.max(0, el.clientWidth - (narrow ? 44 : 56));
       const h = Math.max(0, el.clientHeight - (narrow ? 24 : 52));
       const next = narrow
         ? Math.min(1.55, w / pageW)
@@ -999,6 +1003,14 @@ function ExportEditor({
 
   const scale = fitMode ? fitScale : zoom;
   const zoomPct = Math.round(scale * 100);
+  const fitPageWidth = () => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const pad = window.innerWidth <= 980 ? 24 : 56;
+    const next = (el.clientWidth - pad) / pageW;
+    setFitMode(false);
+    setZoom(Math.max(0.3, Math.min(1.6, Number(next.toFixed(2)))));
+  };
   const chapterPages = pages.filter((p) => p.chapterId === (currentPage?.chapterId || chapterId));
   const firstChapterPage = pages.findIndex((p) => p.chapterId === (currentPage?.chapterId || chapterId));
 
@@ -1085,32 +1097,94 @@ function ExportEditor({
         <div className="ts-doc-rgroup">
           <span>正文</span>
           <div className="ts-doc-typebar">
-            <div className="ts-doc-fontseg" role="group" aria-label="正文字体">
-              {(["sans", "serif", "kai"] as const).map((f) => (
-                <button
-                  key={f}
-                  className={doc.typography.cjk === f ? "on" : ""}
-                  onClick={() => onPatchTypography({ cjk: f })}
-                >
-                  {f === "sans" ? "黑体" : f === "serif" ? "宋体" : "楷体"}
-                </button>
-              ))}
+            <div className="ts-doc-mini">
+              <div className="ts-doc-fontseg" role="group" aria-label="正文字体">
+                {(["sans", "serif", "kai"] as const).map((f) => (
+                  <button
+                    key={f}
+                    className={doc.typography.cjk === f ? "on" : ""}
+                    onClick={() => onPatchTypography({ cjk: f })}
+                  >
+                    {f === "sans" ? "黑体" : f === "serif" ? "宋体" : "楷体"}
+                  </button>
+                ))}
+              </div>
+              <i>字体</i>
             </div>
-            <div className="ts-doc-stepper" title="正文字号，单位 pt">
-              <button onClick={() => onPatchTypography({ sizePt: Math.max(7.5, doc.typography.sizePt - 0.5) })}>−</button>
-              <b>
-                {doc.typography.sizePt.toFixed(1)}
-                <em>pt</em>
-              </b>
-              <button onClick={() => onPatchTypography({ sizePt: Math.min(24, doc.typography.sizePt + 0.5) })}>＋</button>
+            <div className="ts-doc-mini">
+              <div className="ts-doc-stepper" title="正文字号，单位 pt">
+                <button onClick={() => onPatchTypography({ sizePt: Math.max(7.5, Number((doc.typography.sizePt - 0.5).toFixed(1))) })}>−</button>
+                <b>
+                  {doc.typography.sizePt.toFixed(1)}
+                  <em>pt</em>
+                </b>
+                <button onClick={() => onPatchTypography({ sizePt: Math.min(24, Number((doc.typography.sizePt + 0.5).toFixed(1))) })}>＋</button>
+              </div>
+              <i>字号</i>
             </div>
-            <div className="ts-doc-stepper ts-doc-leading" title="行距倍数">
-              <button onClick={() => onPatchTypography({ leading: Math.max(1.1, doc.typography.leading - 0.05) })}>−</button>
-              <b>
-                {doc.typography.leading.toFixed(2)}
-                <em>×</em>
-              </b>
-              <button onClick={() => onPatchTypography({ leading: Math.min(2.4, doc.typography.leading + 0.05) })}>＋</button>
+            <div className="ts-doc-mini ts-doc-leading-cell">
+              <div className="ts-doc-stepper ts-doc-leading" title="行距倍数">
+                <button onClick={() => onPatchTypography({ leading: Math.max(1.1, Number((doc.typography.leading - 0.05).toFixed(2))) })}>−</button>
+                <b>
+                  {doc.typography.leading.toFixed(2)}
+                  <em>×</em>
+                </b>
+                <button onClick={() => onPatchTypography({ leading: Math.min(2.4, Number((doc.typography.leading + 0.05).toFixed(2))) })}>＋</button>
+              </div>
+              <i>行距</i>
+            </div>
+            <div className="ts-doc-mini ts-doc-aligncell">
+              <div className="ts-doc-fontseg ts-doc-alignseg" role="group" aria-label="对齐方式">
+                {(["justify", "left", "center"] as const).map((a) => (
+                  <button
+                    key={a}
+                    className={doc.typography.align === a ? "on" : ""}
+                    onClick={() => onPatchTypography({ align: a })}
+                    title={a === "justify" ? "两端对齐" : a === "left" ? "左对齐" : "居中"}
+                  >
+                    {a === "justify" ? "两端" : a === "left" ? "左" : "中"}
+                  </button>
+                ))}
+              </div>
+              <i>对齐</i>
+            </div>
+          </div>
+        </div>
+        <div className="ts-doc-rgroup ts-doc-paragroup">
+          <span>段落</span>
+          <div className="ts-doc-typebar">
+            <div className="ts-doc-mini">
+              <div className="ts-doc-stepper" title="每段首行缩进，单位为字">
+                <button onClick={() => onPatchTypography({ firstIndentEm: Math.max(0, Number((doc.typography.firstIndentEm - 0.5).toFixed(1))) })}>−</button>
+                <b>
+                  {doc.typography.firstIndentEm.toFixed(1)}
+                  <em>字</em>
+                </b>
+                <button onClick={() => onPatchTypography({ firstIndentEm: Math.min(4, Number((doc.typography.firstIndentEm + 0.5).toFixed(1))) })}>＋</button>
+              </div>
+              <i>首行缩进</i>
+            </div>
+            <div className="ts-doc-mini">
+              <div className="ts-doc-stepper" title="段与段之间额外留白，单位为字">
+                <button onClick={() => onPatchTypography({ paraGapEm: Math.max(0, Number((doc.typography.paraGapEm - 0.25).toFixed(2))) })}>−</button>
+                <b>
+                  {doc.typography.paraGapEm.toFixed(2)}
+                  <em>字</em>
+                </b>
+                <button onClick={() => onPatchTypography({ paraGapEm: Math.min(2, Number((doc.typography.paraGapEm + 0.25).toFixed(2))) })}>＋</button>
+              </div>
+              <i>段距</i>
+            </div>
+            <div className="ts-doc-mini ts-doc-trackcell">
+              <div className="ts-doc-stepper" title="字与字之间的额外间距，单位为 em">
+                <button onClick={() => onPatchTypography({ trackingEm: Math.max(-0.04, Number((doc.typography.trackingEm - 0.01).toFixed(2))) })}>−</button>
+                <b>
+                  {doc.typography.trackingEm.toFixed(2)}
+                  <em>em</em>
+                </b>
+                <button onClick={() => onPatchTypography({ trackingEm: Math.min(0.1, Number((doc.typography.trackingEm + 0.01).toFixed(2))) })}>＋</button>
+              </div>
+              <i>字距</i>
             </div>
           </div>
         </div>
@@ -1151,14 +1225,8 @@ function ExportEditor({
             </select>
           </div>
         </div>
-        <div className="ts-doc-rgroup ts-doc-rgroup-end">
-          <span>本页</span>
-          <div className="ts-doc-context">
-            <b>{chapterTitle}</b>
-            <i>
-              第 {pageIndex + 1} 页 · 本章 {chapterPages.length} 页
-            </i>
-          </div>
+        <div className="ts-doc-ribbon-now" title={chapterTitle}>
+          第 <b>{pageIndex + 1}</b> / {pages.length} 页 · 本章 {chapterPages.length} 页
         </div>
       </>
     ) : tab === "insert" ? (
@@ -1260,6 +1328,26 @@ function ExportEditor({
             <button className="ribbon-btn" onClick={() => setFitMode(true)}>
               适合整页
             </button>
+            <button className="ribbon-btn" onClick={fitPageWidth} title="按窗口宽度把纸铺满">
+              页宽
+            </button>
+          </div>
+        </div>
+        <div className="ts-doc-rgroup">
+          <span>比例</span>
+          <div>
+            {[0.5, 0.75, 1, 1.25, 1.5].map((z) => (
+              <button
+                key={z}
+                className={`ribbon-btn${!fitMode && Math.abs(zoom - z) < 0.01 ? " on" : ""}`}
+                onClick={() => {
+                  setFitMode(false);
+                  setZoom(z);
+                }}
+              >
+                {Math.round(z * 100)}%
+              </button>
+            ))}
           </div>
         </div>
         <div className="ts-doc-rgroup">
@@ -1290,6 +1378,18 @@ function ExportEditor({
         <div className="ts-doc-rgroup ts-format-group">
           <span>格式</span>
           <div>{formatSwitch}</div>
+        </div>
+        <div className="ts-doc-rgroup">
+          <span>生成</span>
+          <div>
+            <button
+              className="ribbon-btn accent"
+              onClick={() => onExport(format, settings, chapterId)}
+              disabled={busy}
+            >
+              {busy ? "正在写…" : `导出 ${FORMAT_TITLE[format]}`}
+            </button>
+          </div>
         </div>
         <div className="ts-doc-rgroup grow">
           <span>提示</span>
@@ -1433,20 +1533,108 @@ function ExportEditor({
               </div>
 
               <div className="ts-doc-opts-scroll">
+                {format !== "txt" ? (
+                  <>
+                <div className="ts-sec">页面设置</div>
+                <div className="ts-field">
+                  <label>纸张</label>
+                  <select
+                    value={doc.paper}
+                    onChange={(e) => onPatchPaper({ paper: e.target.value as PaperKey })}
+                  >
+                    {(Object.keys(PAPERS) as PaperKey[]).map((k) => (
+                      <option key={k} value={k}>
+                        {PAPERS[k].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {doc.paper === "custom" ? (
+                  <div className="ts-pair">
+                    <div className="ts-field">
+                      <label>宽 mm</label>
+                      <input
+                        type="number"
+                        value={doc.paperCustom.widthMm}
+                        onChange={(e) =>
+                          onPatchPaper({ paperCustom: { ...doc.paperCustom, widthMm: Math.max(60, Number(e.target.value) || 148) } })
+                        }
+                      />
+                    </div>
+                    <div className="ts-field">
+                      <label>高 mm</label>
+                      <input
+                        type="number"
+                        value={doc.paperCustom.heightMm}
+                        onChange={(e) =>
+                          onPatchPaper({ paperCustom: { ...doc.paperCustom, heightMm: Math.max(60, Number(e.target.value) || 210) } })
+                        }
+                      />
+                    </div>
+                  </div>
+                ) : null}
+                <div className="ts-pair">
+                  <div className="ts-field">
+                    <label>天头 mm</label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={doc.margin.topMm}
+                      onChange={(e) => onPatchMargin({ topMm: Math.max(0, Number(e.target.value) || 0) })}
+                    />
+                  </div>
+                  <div className="ts-field">
+                    <label>地脚 mm</label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={doc.margin.bottomMm}
+                      onChange={(e) => onPatchMargin({ bottomMm: Math.max(0, Number(e.target.value) || 0) })}
+                    />
+                  </div>
+                </div>
+                <div className="ts-pair">
+                  <div className="ts-field">
+                    <label>订口 mm</label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={doc.margin.innerMm}
+                      onChange={(e) => onPatchMargin({ innerMm: Math.max(0, Number(e.target.value) || 0) })}
+                    />
+                  </div>
+                  <div className="ts-field">
+                    <label>切口 mm</label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={doc.margin.outerMm}
+                      onChange={(e) => onPatchMargin({ outerMm: Math.max(0, Number(e.target.value) || 0) })}
+                    />
+                  </div>
+                </div>
                 <div className="ts-doc-pageinfo">
                   <div>
-                    <span>纸张</span>
-                    <b>{doc.paper === "custom" ? `${doc.paperCustom.widthMm} × ${doc.paperCustom.heightMm} mm` : PAPERS[doc.paper].label}</b>
-                  </div>
-                  <div>
-                    <span>页边距</span>
-                    <b>{doc.margin.topMm} / {doc.margin.innerMm} / {doc.margin.bottomMm} / {doc.margin.outerMm} mm</b>
+                    <span>版心</span>
+                    <b>
+                      {Math.round(pageW * (25.4 / 96) - doc.margin.innerMm - doc.margin.outerMm)} ×{" "}
+                      {Math.round(pageH * (25.4 / 96) - doc.margin.topMm - doc.margin.bottomMm)} mm
+                    </b>
                   </div>
                   <div>
                     <span>本章</span>
                     <b>{chapterPages.length} 页 · {chapter?.blocks.filter((b) => b.kind === "p" || b.kind === "quote").reduce((n, b) => n + b.text.replace(/\s+/g, "").length, 0)} 字</b>
                   </div>
                 </div>
+                  </>
+                ) : (
+                  <div className="ts-doc-pageinfo">
+                    <div>
+                      <span>本章</span>
+                      <b>{chapterPages.length} 页 · {chapter?.blocks.filter((b) => b.kind === "p" || b.kind === "quote").reduce((n, b) => n + b.text.replace(/\s+/g, "").length, 0)} 字</b>
+                    </div>
+                  </div>
+                )}
 
                 <div className="ts-sec">导出范围</div>
                 <div className="ts-pair">
@@ -1531,9 +1719,6 @@ function ExportEditor({
                     {settings.scope === "book" ? result.signatureSheets : Math.max(1, Math.ceil(chapterPages.length / 16))} 印张
                   </b>
                 </div>
-                <button className="ts-doc-foot-export" onClick={() => onExport(format, settings, chapterId)} disabled={busy}>
-                  {busy ? "正在写…" : `导出 ${FORMAT_TITLE[format]}`}
-                </button>
               </div>
             </>
           ) : null}
@@ -1578,6 +1763,9 @@ function ExportEditor({
           </button>
         </div>
         <span className={`ts-doc-note${noteOk ? "" : " bad"}`}>{note}</span>
+        <span className="ts-doc-status-meta">
+          {PAPERS[doc.paper].label.split(" ")[0]} · {Math.round(pageW * (25.4 / 96))}×{Math.round(pageH * (25.4 / 96))} mm · {pages.length} 页
+        </span>
       </footer>
 
       <input
@@ -3387,6 +3575,16 @@ export function TypesetStudio({
           onAddPlate={addPlateAt}
           onRemoveInsert={removeInsertAt}
           onPatchTypography={setSpec}
+          onPatchMargin={setMargin}
+          onPatchPaper={(patch) =>
+            mutate((d) => ({
+              ...d,
+              ...(patch.paper ? { paper: patch.paper } : {}),
+              ...(patch.paperCustom ? { paperCustom: patch.paperCustom } : {}),
+              revision: d.revision + 1,
+              updatedAt: Date.now(),
+            }))
+          }
           onExport={exportFromEditor}
           busy={busy}
           note={note}
